@@ -1069,16 +1069,11 @@ class MusicPlaybackService : MediaSessionService() {
         matchJob = metadataScope.launch {
             withContext(Dispatchers.Main) { setProbing(song, true) }
             try {
-                val timelines = targets.map { c ->
-                    when (val f = runCatching { c.fetch() }.getOrNull()) {
-                        is CandidateFetch.Doc -> f.timed
-                        CandidateFetch.NoLyric -> false
-                        CandidateFetch.Failed -> null
-                        null -> false
-                    }
-                }
+                // 直接把取词结果本身带回主线程：它已经区分了「有词（带不带时间轴）」/
+                // 「这一版没有词」/「这次没取成（断网）」，再压成一个 Boolean 就把后两者混了。
+                val probes = targets.map { c -> runCatching { c.fetch() }.getOrNull() }
                 if (PlaybackStateHolder.currentSong?.path != song.path) return@launch
-                withContext(Dispatchers.Main) { mergeTimelines(song, timelines) }
+                withContext(Dispatchers.Main) { mergeTimelines(song, probes) }
             } finally {
                 // 协程被取消（切歌 / 又开了一次搜索）时也要把「正在确认」复位，
                 // 否则面板会永久停在探测态、再点也发不出新的探测。
@@ -1097,14 +1092,19 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     /** 把探测结果并回候选摘要（主线程）。已探测过的行不再被覆盖。 */
-    private fun mergeTimelines(song: Song, timelines: List<Boolean?>) {
+    private fun mergeTimelines(song: Song, probes: List<CandidateFetch?>) {
         val current = PlaybackStateHolder.lyricMatchStatus
         if (current.songPath != song.path) return
         val merged = current.candidates.map { summary ->
             if (summary.hasTimeline != null) {
                 summary
             } else {
-                summary.copy(hasTimeline = timelines.getOrNull(summary.index))
+                when (val probe = probes.getOrNull(summary.index)) {
+                    is CandidateFetch.Doc -> summary.copy(hasLyric = true, hasTimeline = probe.timed)
+                    CandidateFetch.NoLyric -> summary.copy(hasLyric = false, hasTimeline = false)
+                    // 断网：不写结论，行内保持「正在确认…」，等下一次探测
+                    CandidateFetch.Failed, null -> summary
+                }
             }
         }
         PlaybackStateHolder.setLyricMatchStatus(current.copy(candidates = merged, probing = false))

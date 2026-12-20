@@ -20,7 +20,8 @@ import com.suisheng.player.util.TimeFormat
  * 2. 从播放队列移除（仅当当前曲目确实在队列里且队列长度 > 1）；
  * 3. 歌曲信息（弹 `MaterialAlertDialogBuilder` 逐行列字段）；
  * 4. 重新加载专辑封面（强制重取并刷新黑胶中心封面）；
- * 5. 取消。
+ * 5. 歌曲匹配（6.0：打开候选面板，与「无歌词点歌词区」同一个面板）；
+ * 6. 取消。
  *
  * 5.9 去掉了「歌词调节」：它与顶栏常驻的「调」通向同一个面板，留两处只是
  * 多一层菜单。播放页顶栏仍是唯一常驻入口。
@@ -35,6 +36,7 @@ object MorePanel {
      * @param canRemoveFromQueue 是否显示「从播放队列移除」
      * @param reloadCoverEnabled 封面重载任务进行中传 false：条目置灰（监听仍在位，靠 isEnabled 拦），避免并发解析
      * @param onReloadCover 点了「重新加载专辑封面」（面板随后关闭）
+     * @param onSongMatch 点了「歌曲匹配」（面板随后关闭）。有默认值：其它调用点零改动
      */
     fun show(
         context: Context,
@@ -45,6 +47,7 @@ object MorePanel {
         onRemoveFromQueue: () -> Unit,
         reloadCoverEnabled: Boolean = true,
         onReloadCover: () -> Unit = {},
+        onSongMatch: () -> Unit = {},
     ) {
         val binding = PanelMoreBinding.inflate(LayoutInflater.from(context))
         // 条目不高，但小屏 + 大字体时仍可能超屏高：交给 PanelHost 套一层滚动容器
@@ -80,6 +83,11 @@ object MorePanel {
             // 先关面板再回调：避免加载结果与菜单叠在一起
             dialog.dismiss()
             onReloadCover()
+        }
+        // 6.0：先关面板再回调 —— 候选面板是另一个 Dialog，叠着开会互相盖住
+        binding.moreSongMatch.setOnClickListener {
+            dialog.dismiss()
+            onSongMatch()
         }
         binding.moreCancel.setOnClickListener { dialog.dismiss() }
 

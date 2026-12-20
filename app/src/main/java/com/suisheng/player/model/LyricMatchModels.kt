@@ -91,6 +91,15 @@ data class LyricCandidateSummary(
     val durationSec: Int,
     val hasCover: Boolean,
     val hasTimeline: Boolean? = null,
+    /**
+     * 这一版到底能不能取到歌词：`null` = 还没探测 / 探测时断网，`true` = 取到了，
+     * `false` = 这个渠道说没有这首的词。
+     *
+     * 与 [hasTimeline] 分开存是为了把「没取到词」和「取到词但没有时间轴」说成两句话
+     * （面板行内文案「无歌词」/「无时间轴」）—— 把一次断网说成「这一版没有歌词」，
+     * 用户就再也不会去点它了。
+     */
+    val hasLyric: Boolean? = null,
     /** 是否达到自动采用门槛（面板打「推荐」角标）。 */
     val recommended: Boolean = false,
 )

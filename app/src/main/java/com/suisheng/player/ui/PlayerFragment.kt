@@ -36,14 +36,20 @@ import com.suisheng.player.lrc.LyricProviderCatalog
 import com.suisheng.player.model.CoverReloadOutcome
 import com.suisheng.player.model.CoverReloadResult
 import com.suisheng.player.model.LrcLine
+import com.suisheng.player.model.LyricApplyOutcome
+import com.suisheng.player.model.LyricMatchPhase
+import com.suisheng.player.model.LyricMatchResult
+import com.suisheng.player.model.LyricMatchStatus
 import com.suisheng.player.model.PlaybackMode
 import com.suisheng.player.model.Song
 import com.suisheng.player.playback.AudioEffectController
 import com.suisheng.player.playback.CoverReloadState
+import com.suisheng.player.playback.LyricSeekMath
 import com.suisheng.player.playback.PlaybackStateHolder
 import com.suisheng.player.util.CoverBitmap
 import com.suisheng.player.util.MediaPath
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +129,38 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
     /** 正在读取中的路径（在途去重）：防止同一首歌连点两次滑页各起一个协程。 */
     private var songInfoLoading: String? = null
 
+    // ---------------------------------------------------------------- 歌曲匹配（6.0）
+
+    /** 候选面板（同一时刻只允许一个：再开就先把上一个收掉）。 */
+    private var matchPanel: SongMatchPanel? = null
+
+    /**
+     * 已经发过「补齐候选有没有时间轴」的键。
+     *
+     * 状态回调一次搜索会来好几帧（SEARCHING → 候选 → 探测中 → 探测完），
+     * 没有这个去重就会每帧都发一次 `ACTION_MATCH_PROBE`，服务那边刚起就被 cancel。
+     */
+    private var probeRequestedKey: String? = null
+
+    /**
+     * 面板上一次跟过的曲目路径。
+     *
+     * 换歌要把面板收起来 —— 它显示的是上一首的候选，留着就是「点了换到别的歌上去」。
+     * 与 `deckSongPath` 同样的写法：存「上一次的值」，因为 `onPlaybackChanged` 每秒来 8 次。
+     */
+    private var lastSongPathForMatch: String? = null
+
+    /** 正在「换…」的那一行（`null` = 空闲）。结果回来后的下一次 `update` 把它复位。 */
+    private var matchBusyRowIndex: Int? = null
+
+    /**
+     * 提示条的去重键（阶段 + 候选数 + 有没有歌词）。
+     *
+     * `refreshLyricNotice()` 挂在 8Hz 的播放回调上，每次都 `getString` 拼一遍文案是白烧 CPU；
+     * 这三个字段就是 [buildLyricNotice] 的全部输入。
+     */
+    private var lyricNoticeKey: String? = null
+
     // ---------------------------------------------------------------- 生命周期
 
     override fun onCreateView(
@@ -160,6 +198,11 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
             showLyricSearchDialog()
             true
         }
+        // 6.0 歌词区的两个回调：点某一行 = 从那句开始唱；点提示条（或无词时的空白区）= 开匹配面板
+        binding.scrollLyricView.onLineTap = { _, line -> playFromLyricLine(line) }
+        binding.scrollLyricView.onNoticeTap = { handleLyricNoticeTap() }
+        refreshLyricNotice()
+        binding.scrollLyricView.resetToFollow(immediate = true)
 
         updateFavoriteUi(PlaybackStateHolder.currentSong)
 
@@ -175,11 +218,15 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         updateProgressUi(PlaybackStateHolder.positionMs, PlaybackStateHolder.durationMs)
         // 与当前曲目对齐：首次回调不应该被当成「切歌」，否则 deck 恢复出来的页码会被打回封面
         deckSongPath = PlaybackStateHolder.currentSong?.path
+        // 同理：匹配面板的「上一次曲目」也要先对齐，否则首个播放回调就会把面板收掉
+        lastSongPathForMatch = PlaybackStateHolder.currentSong?.path
     }
 
     override fun onStart() {
         super.onStart()
         PlaybackStateHolder.addListener(this)
+        // 离开播放页再回来 ⇒ 回到跟随（6.0：浏览态不会自己回退，只能靠这些显式事件）
+        binding.scrollLyricView.resetToFollow(immediate = true)
         // 设置页改完开关返回播放页会走这里；避免在每帧 animator 回调里读 SharedPreferences。
         binding.vinylRecord.coverSpinsWithDisc = settings.spinCoverWithDisc
         binding.vinylRecord.setParticlesEnabled(settings.vinylParticlesEnabled)
@@ -188,6 +235,9 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
 
     override fun onStop() {
         PlaybackStateHolder.removeListener(this)
+        _binding?.scrollLyricView?.resetToFollow(immediate = true)
+        // 面板是 Dialog，不随 Fragment 停而消失；离开播放页还留着它，回来就是「浮在半空」
+        dismissMatchPanel()
         // 后台/息屏不再转；不清角度，回来接着转
         binding.vinylRecord.pauseSpin()
         super.onStop()
@@ -201,6 +251,11 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         songInfoKey = null
         // 在途键也一起清：viewLifecycleOwner 的协程此刻正在被取消，别让它挡住下一次读取
         songInfoLoading = null
+        // 匹配面板 / 提示条的去重键同样跟着视图走：新视图还没有任何浮层
+        matchPanel = null
+        probeRequestedKey = null
+        matchBusyRowIndex = null
+        lyricNoticeKey = null
         super.onDestroyView()
     }
 
@@ -268,6 +323,8 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
                 // 只有抬手才 seek，拖动过程中不打断播放
                 val target = slider.value.toLong()
                 seekTo(target)
+                // 6.0：拖进度条松手 ⇒ 回到跟随（歌词在手上有「浏览态」，拖完就该跟着走）
+                binding.scrollLyricView.returnToFollow()
                 // 先把界面钉到手抬起的值，避免下一次状态回调把滑块弹回旧位置
                 updateProgressUi(target, PlaybackStateHolder.durationMs)
             }
@@ -540,6 +597,14 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         // 歌词吃叠加后的时间轴（文件内偏移 + 用户偏移），进度条吃原始进度。
         // 这两个值必须分开取：调偏移只该让歌词动，不能把播放位置也挪走。
         binding.scrollLyricView.update(lines, PlaybackStateHolder.timebase.effectivePositionMs)
+        // 6.0：提示条（待确认 / 没找到 / 纯音乐）挂在歌词区底部，跟着状态刷新；
+        // 内部有去重键，8Hz 的进度回调不会反复拼文案。
+        refreshLyricNotice()
+        // 换歌 ⇒ 上一首的候选面板必须收起来（它的行是上一首的候选，点了会换到别的歌上）
+        if (song?.path != lastSongPathForMatch) {
+            lastSongPathForMatch = song?.path
+            dismissMatchPanel()
+        }
         if (!userSeeking) updateProgressUi(positionMs, PlaybackStateHolder.durationMs)
         // 切歌 / 恢复播放后收藏图标要跟着当前曲目走（收藏是按 Song.path 记的）
         updateFavoriteUi(song)
@@ -581,6 +646,312 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
 
     override fun onDurationChanged(durationMs: Long) {
         if (!userSeeking) updateProgressUi(PlaybackStateHolder.positionMs, durationMs)
+    }
+
+    /**
+     * 6.0 匹配状态变了（搜索中 / 待确认 / 没候选 / 纯音乐 / 已选定 / 联网关着）。
+     *
+     * 两处要跟着动：歌词区底部的提示条，以及（面板开着时）面板里的行。
+     * 面板开着还要顺手补发一次「探测候选有没有时间轴」—— 搜索是异步的，
+     * 候选是**在面板已经打开之后**才回来的，`openSongMatchPanel` 那一次来不及。
+     */
+    override fun onLyricMatchChanged(status: LyricMatchStatus) {
+        refreshLyricNotice()
+        if (matchPanel == null) return
+        refreshMatchPanel()
+        requestProbeIfNeeded(status)
+    }
+
+    /**
+     * 6.0「用这一版」的结果（一次性事件，不补发）。
+     *
+     * 先把忙碌态收回（`matchBusyRowIndex = null`）再决定面板去留 —— 服务那边每条分支
+     * 都会回报，所以「正在换…」不会永久停在按钮上。
+     */
+    override fun onLyricMatchResult(result: LyricMatchResult) {
+        matchBusyRowIndex = null
+        when (result.outcome) {
+            // 下载期间切了歌 / 候选集已失效：结果丢弃，不打扰用户（面板自己会重画）
+            LyricApplyOutcome.CANCELLED, LyricApplyOutcome.NO_CANDIDATE -> {
+                refreshMatchPanel()
+                return
+            }
+            // 换上了：面板的使命完成，收起来让歌词区自己说话
+            LyricApplyOutcome.APPLIED -> dismissMatchPanel()
+            else -> refreshMatchPanel()
+        }
+        val ctx = context ?: return
+        val text = when (result.outcome) {
+            LyricApplyOutcome.APPLIED -> if (result.coverReplaced) {
+                ctx.getString(
+                    R.string.lyric_apply_applied,
+                    result.title?.takeIf { it.isNotBlank() }
+                        ?: PlaybackStateHolder.currentSong?.title.orEmpty(),
+                )
+            } else {
+                ctx.getString(R.string.lyric_apply_applied_lyric_only)
+            }
+            LyricApplyOutcome.UNCHANGED -> ctx.getString(R.string.lyric_apply_unchanged)
+            LyricApplyOutcome.NO_TIMELINE -> ctx.getString(R.string.lyric_apply_no_timeline)
+            LyricApplyOutcome.NO_LYRIC -> ctx.getString(R.string.lyric_apply_no_lyric)
+            LyricApplyOutcome.NETWORK_FAILED -> ctx.getString(R.string.lyric_apply_network)
+            LyricApplyOutcome.ONLINE_DISABLED -> ctx.getString(R.string.lyric_apply_online_disabled)
+            LyricApplyOutcome.IO_FAILED -> ctx.getString(R.string.lyric_apply_io_failed)
+            LyricApplyOutcome.BUSY -> ctx.getString(R.string.lyric_apply_busy)
+            LyricApplyOutcome.NO_SONG -> ctx.getString(R.string.lyric_apply_no_song)
+            LyricApplyOutcome.NEEDS_MEMBERSHIP -> ctx.getString(R.string.lyric_apply_needs_membership)
+            else -> return
+        }
+        Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------------------------------------------------------- 歌曲匹配（6.0）
+
+    /**
+     * 点歌词某一行：从那句开始唱（`design/20` Q8：暂停态也照唱）。
+     *
+     * 目标位置由 [LyricSeekMath] 算：行起点 − 文件内偏移 − 用户偏移 + 保护量
+     * （保护量 `min(20, 行宽/2)`，5ms 的短行不至于一跳就跳过整行），再钳进 `[0, 时长]`。
+     * 服务端会再校验一次「是不是还在这一首」，所以这里不重复判断。
+     */
+    private fun playFromLyricLine(line: LrcLine) {
+        val song = PlaybackStateHolder.currentSong ?: return
+        val ctx = context ?: return
+        val tb = PlaybackStateHolder.timebase
+        val target = LyricSeekMath.targetForLine(
+            line.startTimeMs,
+            line.endTimeMs,
+            tb.fileOffsetMs,
+            tb.userOffsetMs,
+            PlaybackStateHolder.durationMs,
+        )
+        runCatching {
+            ContextCompat.startForegroundService(
+                ctx,
+                Intent(ctx, MusicPlaybackService::class.java).apply {
+                    action = MusicPlaybackService.ACTION_SEEK_AND_PLAY
+                    putExtra(MusicPlaybackService.EXTRA_SEEK, target)
+                    putExtra(MusicPlaybackService.EXTRA_PATH, song.path)
+                },
+            )
+        }.onFailure {
+            Toast.makeText(ctx, R.string.playback_start_failed, Toast.LENGTH_SHORT).show()
+        }
+        // 乐观对齐：目标行的生效时间（= 行起点 + 保护量），不等服务下一帧 8Hz 的回调
+        val effective = (target + tb.fileOffsetMs + tb.userOffsetMs).coerceAtLeast(0L)
+        binding.scrollLyricView.hintPosition(effective)
+    }
+
+    /** 点提示条 / 点无歌词时的歌词区：纯音乐标记是「点此撤销」，其余都是开面板。 */
+    private fun handleLyricNoticeTap() {
+        if (PlaybackStateHolder.lyricMatchStatus.phase == LyricMatchPhase.INSTRUMENTAL) {
+            sendMatchAction(MusicPlaybackService.ACTION_MATCH_INSTRUMENTAL, value = 0)
+        } else {
+            openSongMatchPanel()
+        }
+    }
+
+    /**
+     * 三条入口的同一落点：更多 › 歌曲匹配 / 无歌词点歌词区 / 待确认提示条。
+     *
+     * 打开时按状态决定要不要顺手搜一次：没有结论、没候选、联网关着、状态还是上一首的、
+     * 或者候选集是空的 —— 都意味着面板里没有东西可点。
+     */
+    private fun openSongMatchPanel() {
+        val ctx = context ?: return
+        val song = PlaybackStateHolder.currentSong ?: return
+        val status = PlaybackStateHolder.lyricMatchStatus
+        val needSearch = status.phase == LyricMatchPhase.NONE ||
+            status.phase == LyricMatchPhase.NO_CANDIDATE ||
+            status.phase == LyricMatchPhase.DISABLED ||
+            status.songPath != song.path ||
+            status.candidates.isEmpty()
+        dismissMatchPanel()
+        matchPanel = SongMatchPanel.show(ctx, buildMatchState(ctx, status), matchCallbacks())
+        if (needSearch) {
+            sendMatchAction(MusicPlaybackService.ACTION_MATCH_SEARCH)
+        } else {
+            requestProbeIfNeeded(status)
+        }
+    }
+
+    /**
+     * 候选回来了就补一次「有没有时间轴」（每行最多一次真实请求，结果被取词闭包的 memo 复用，
+     * 用户点「用这一版」时不会再发一次）。
+     *
+     * 三重去重：正在探测中不重发、没有 `null` 的行不重发、同一批候选只发一次。
+     */
+    private fun requestProbeIfNeeded(status: LyricMatchStatus) {
+        val key = "${status.songPath}|" +
+            status.candidates.joinToString("|") { "${it.title}/${it.hasTimeline}" }
+        if (status.probing || status.candidates.none { it.hasTimeline == null }) return
+        if (probeRequestedKey == key) return
+        probeRequestedKey = key
+        sendMatchAction(MusicPlaybackService.ACTION_MATCH_PROBE)
+    }
+
+    /** 把当前匹配状态刷成歌词区底部那一行提示（内部按状态去重）。 */
+    private fun refreshLyricNotice() {
+        val view = _binding?.scrollLyricView ?: return
+        val status = PlaybackStateHolder.lyricMatchStatus
+        val hasLyrics = PlaybackStateHolder.lrcLines.isNotEmpty()
+        val key = "${status.phase}|${status.candidateCount}|$hasLyrics"
+        if (key == lyricNoticeKey) return
+        lyricNoticeKey = key
+        view.setNotice(buildLyricNotice())
+    }
+
+    /**
+     * 提示条文案（`null` = 收起）。
+     *
+     * 有歌词时只有「待确认」这一种会提示：其余情况（没找到 / 纯音乐 / 正在找）在
+     * 已经有词可听时都是噪音 —— 词已经在屏幕上了，提示条只会盖住它。
+     */
+    private fun buildLyricNotice(): LyricNotice? {
+        val status = PlaybackStateHolder.lyricMatchStatus
+        val hasLyrics = PlaybackStateHolder.lrcLines.isNotEmpty()
+        return when (status.phase) {
+            LyricMatchPhase.NEEDS_CONFIRM ->
+                if (status.candidateCount > 0) {
+                    LyricNotice(getString(R.string.lyric_notice_pending, status.candidateCount))
+                } else {
+                    null
+                }
+            LyricMatchPhase.NO_CANDIDATE ->
+                if (!hasLyrics) LyricNotice(getString(R.string.lyric_notice_none)) else null
+            LyricMatchPhase.INSTRUMENTAL ->
+                if (!hasLyrics) LyricNotice(getString(R.string.lyric_notice_instrumental)) else null
+            LyricMatchPhase.SEARCHING ->
+                if (!hasLyrics) {
+                    LyricNotice(getString(R.string.lyric_notice_searching), clickable = false)
+                } else {
+                    null
+                }
+            else -> null
+        }
+    }
+
+    /** 面板重画（面板没开着就什么都不做）。 */
+    private fun refreshMatchPanel() {
+        val panel = matchPanel ?: return
+        val ctx = context ?: return
+        panel.update(buildMatchState(ctx, PlaybackStateHolder.lyricMatchStatus))
+    }
+
+    private fun dismissMatchPanel() {
+        matchPanel?.dismiss()
+        matchPanel = null
+        matchBusyRowIndex = null
+    }
+
+    private fun matchCallbacks(): SongMatchPanel.Callbacks = SongMatchPanel.Callbacks(
+        onApply = { index ->
+            if (PlaybackStateHolder.currentSong != null) {
+                // 先把这一行置成「正在换…」再发指令：服务的回报可能比这一帧还快
+                matchBusyRowIndex = index
+                refreshMatchPanel()
+                sendMatchAction(
+                    MusicPlaybackService.ACTION_MATCH_APPLY,
+                    candidateIndex = index,
+                )
+            }
+        },
+        onSearchOther = {
+            // 先收起面板再弹既有的「搜歌词」对话框：两个 Dialog 叠着会互相盖住
+            dismissMatchPanel()
+            showLyricSearchDialog()
+        },
+        onToggleInstrumental = {
+            val instrumental =
+                PlaybackStateHolder.lyricMatchStatus.phase == LyricMatchPhase.INSTRUMENTAL
+            sendMatchAction(
+                MusicPlaybackService.ACTION_MATCH_INSTRUMENTAL,
+                value = if (instrumental) 0 else 1,
+            )
+        },
+        onClearMatch = { sendMatchAction(MusicPlaybackService.ACTION_MATCH_CLEAR) },
+    )
+
+    /** 把广播状态翻成面板的一帧输入（平台名在这里经渠道注册表翻成本地化字符串）。 */
+    private fun buildMatchState(ctx: Context, status: LyricMatchStatus): SongMatchPanel.State {
+        val song = PlaybackStateHolder.currentSong
+        val rows = status.candidates.map { candidate ->
+            SongMatchPanel.Row(
+                index = candidate.index,
+                title = candidate.title,
+                artist = candidate.artist,
+                durationSec = candidate.durationSec,
+                durationDiffSec = durationDiffSec(candidate.durationSec),
+                providerLabel = providerLabel(ctx, candidate.providerId),
+                hasTimeline = candidate.hasTimeline,
+                hasLyric = candidate.hasLyric,
+                hasCover = candidate.hasCover,
+                recommended = candidate.recommended,
+            )
+        }
+        return SongMatchPanel.State(
+            songTitle = song?.title.orEmpty(),
+            songArtist = song?.artist.orEmpty(),
+            phase = status.phase,
+            currentLabel = currentLyricLabel(ctx, status),
+            rows = rows,
+            busyRowIndex = matchBusyRowIndex,
+            instrumental = status.phase == LyricMatchPhase.INSTRUMENTAL,
+            onlineLyricsEnabled = settings.onlineLyricsEnabled,
+        )
+    }
+
+    /** 已本地化的平台名；注册表里没有这个 id（旧记录 / 已下线的渠道）就不显示。 */
+    private fun providerLabel(ctx: Context, providerId: String?): String {
+        if (providerId.isNullOrBlank()) return ""
+        return LyricProviderCatalog.of(providerId)?.labelRes?.let { ctx.getString(it) }.orEmpty()
+    }
+
+    /** 候选时长与本地时长差几秒（本地时长未知时返回 null ⇒ 显示「无时长信息」）。 */
+    private fun durationDiffSec(candidateDurationSec: Int): Int? {
+        if (candidateDurationSec <= 0) return null
+        val localMs = PlaybackStateHolder.currentSong?.durationMs ?: 0L
+        if (localMs <= 0L) return null
+        return abs(candidateDurationSec - (localMs / 1000L).toInt())
+    }
+
+    /** 「当前歌词：晴天 · 平台名」；两边都空就返回 null（面板显示「当前歌词：无」）。 */
+    private fun currentLyricLabel(ctx: Context, status: LyricMatchStatus): String? {
+        val title = status.currentTitle?.takeIf { it.isNotBlank() }
+        val provider = providerLabel(ctx, status.currentProviderId).takeIf { it.isNotBlank() }
+        val inner = listOfNotNull(title, provider).joinToString(" · ")
+        if (inner.isBlank()) return null
+        return ctx.getString(R.string.song_match_current, inner)
+    }
+
+    /**
+     * 匹配指令的统一出口。
+     *
+     * 这 5 个动作在服务端都是 `requiresForeground = false`，但服务在 `handleStartCommand`
+     * 里无条件 `ensureForeground()` 过，所以这里用 `startForegroundService` 是安全的
+     * （与队列指令同一个写法）。
+     *
+     * @param value 只有「纯音乐标记 / 撤销」用（1 = 标记，0 = 撤销）
+     * @param candidateIndex 只有「用这一版」用；同时带上曲目路径，服务端会核对是不是还在这一首
+     */
+    private fun sendMatchAction(action: String, value: Int? = null, candidateIndex: Int? = null) {
+        val ctx = context ?: return
+        val song = PlaybackStateHolder.currentSong
+        runCatching {
+            ContextCompat.startForegroundService(
+                ctx,
+                Intent(ctx, MusicPlaybackService::class.java).apply {
+                    this.action = action
+                    if (value != null) putExtra(MusicPlaybackService.EXTRA_VALUE, value)
+                    if (candidateIndex != null) {
+                        putExtra(MusicPlaybackService.EXTRA_CANDIDATE_INDEX, candidateIndex)
+                        putExtra(MusicPlaybackService.EXTRA_PATH, song?.path)
+                    }
+                },
+            )
+        }.onFailure {
+            Toast.makeText(ctx, R.string.playback_start_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun renderState() {
@@ -853,6 +1224,8 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
             // 就会永久禁用这个功能；isCoverReloadBusy() 带过期判定，超时自动恢复。
             reloadCoverEnabled = !PlaybackStateHolder.isCoverReloadBusy(),
             onReloadCover = ::reloadCurrentCover,
+            // 6.0 第 6 项：歌词匹配（与「无歌词点歌词区」「待确认提示条」同一落点）
+            onSongMatch = ::openSongMatchPanel,
         )
     }
 
