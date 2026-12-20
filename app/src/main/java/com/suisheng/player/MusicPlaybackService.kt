@@ -26,19 +26,33 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
+import com.suisheng.player.data.AutoMatchResult
+import com.suisheng.player.data.CandidateFetch
 import com.suisheng.player.data.EqSettings
+import com.suisheng.player.data.LyricCandidate
+import com.suisheng.player.data.MatchMeta
+import com.suisheng.player.data.MatchQuery
 import com.suisheng.player.data.OnlineMusicApi
 import com.suisheng.player.data.PerSongLyricPrefs
 import com.suisheng.player.data.PlaylistCache
 import com.suisheng.player.data.RssFeedRepository
 import com.suisheng.player.data.SettingsRepository
+import com.suisheng.player.data.SongMatchPolicy
 import com.suisheng.player.data.SongMetadataLoader
 import com.suisheng.player.lrc.LrcParser
+import com.suisheng.player.lrc.LyricDocument
 import com.suisheng.player.model.CoverReloadOutcome
 import com.suisheng.player.model.CoverReloadResult
 import com.suisheng.player.model.LibraryKind
+import com.suisheng.player.model.LyricApplyOutcome
+import com.suisheng.player.model.LyricCandidateSummary
+import com.suisheng.player.model.LyricMatchPhase
+import com.suisheng.player.model.LyricMatchResult
+import com.suisheng.player.model.LyricMatchStatus
+import com.suisheng.player.model.MatchMode
 import com.suisheng.player.model.PlaybackMode
 import com.suisheng.player.model.Song
+import com.suisheng.player.model.SongMatchState
 import com.suisheng.player.playback.AudioEffectController
 import com.suisheng.player.playback.CarPlaylistPlayer
 import com.suisheng.player.playback.MediaControlRecoveryPolicy
@@ -84,6 +98,26 @@ class MusicPlaybackService : MediaSessionService() {
 
     /** 封面重载在途标记：UI 状态与服务层各有一道闸，这里是最后一道，防同一缓存文件被并发写。 */
     private val coverReloadInFlight = AtomicBoolean(false)
+
+    /**
+     * 当前候选集（面板一屏 3 条）与它属于哪首歌。
+     *
+     * 只在主线程读（[applyMatch]），只在协程里写 —— 写之前都会先比对
+     * `PlaybackStateHolder.currentSong?.path`，切歌后旧候选不会被误用。
+     */
+    private var matchCandidates: List<LyricCandidate> = emptyList()
+    private var matchCandidatesSongPath: String? = null
+
+    /** 候选搜索 / 探测共用的协程：后一次取消前一次（同一时刻只允许一条匹配链在跑）。 */
+    private var matchJob: Job? = null
+
+    /**
+     * 「用这一版」在途标记。
+     *
+     * 与 [coverReloadInFlight] 同用途、不同粒度：它守的是 `.lrcx` 落盘链，后者守封面缓存。
+     * 两者写的不是同一个文件，所以不互相阻塞 —— 但都要拿 `coverWriteLock`（封面那一段）。
+     */
+    private val matchApplyInFlight = AtomicBoolean(false)
     private val metadataLoader by lazy {
         SongMetadataLoader(
             applicationContext,
@@ -246,8 +280,13 @@ class MusicPlaybackService : MediaSessionService() {
         // 队列此刻正好是空的 —— 走早退就等于这次撤销被服务直接丢掉，队列永远是空的。
         // `ACTION_RELOAD_COVER` 同理：宁可让方法自己判空并回报失败，也不要静默丢结果
         // 让播放页的加载态卡到超时。
+        // 5 个匹配动作同样放行：它们都会自己判空并回报具体原因（NO_SONG / NO_CANDIDATE），
+        // 静默丢掉会让播放页刚置上的「正在换…」永远停在忙碌态。
         if (!requiresForeground(action) && playlist.isEmpty() && PlaybackStateHolder.songs.isEmpty() &&
-            action != ACTION_QUEUE_INSERT && action != ACTION_RELOAD_COVER
+            action != ACTION_QUEUE_INSERT && action != ACTION_RELOAD_COVER &&
+            action != ACTION_MATCH_SEARCH && action != ACTION_MATCH_PROBE &&
+            action != ACTION_MATCH_APPLY && action != ACTION_MATCH_INSTRUMENTAL &&
+            action != ACTION_MATCH_CLEAR
         ) {
             stopSelfSafely()
             return START_NOT_STICKY
@@ -330,6 +369,29 @@ class MusicPlaybackService : MediaSessionService() {
                 val seek = cmd.getLongExtra(EXTRA_SEEK, 0L)
                 runCatching { exoPlayer?.seekTo(seek.coerceAtLeast(0L)) }
             }
+            // 「点某一句歌词」：seek 之后**保证起播**（暂停态也要开始唱这一句）。
+            // 不拆成 SEEK + PLAY 两条指令：那两条之间有竞态，拿不到「同一帧内 seek 后起播」
+            // 的原子性；PLAY 在队列为空时还会走「从落盘队列恢复」那条完全不同的分支。
+            ACTION_SEEK_AND_PLAY -> {
+                val cmd = intent ?: return START_NOT_STICKY
+                val path = cmd.getStringExtra(EXTRA_PATH)
+                // 已经切歌了：这条指令针对的是上一首，丢弃（否则会把新歌跳走）
+                if (path != null && playlist.getOrNull(currentIndex)?.path != path) return START_NOT_STICKY
+                val seek = cmd.getLongExtra(EXTRA_SEEK, 0L).coerceAtLeast(0L)
+                runCatching {
+                    val p = exoPlayer ?: return@runCatching
+                    p.seekTo(seek)
+                    if (!p.isPlaying) p.play()
+                }
+            }
+            ACTION_MATCH_SEARCH -> searchAndPublishMatch()
+            ACTION_MATCH_PROBE -> probeMatch()
+            ACTION_MATCH_APPLY -> intent?.let { applyMatch(it) }
+            ACTION_MATCH_INSTRUMENTAL -> {
+                val cmd = intent ?: return START_NOT_STICKY
+                setInstrumental(cmd.getIntExtra(EXTRA_VALUE, 1) == 1)
+            }
+            ACTION_MATCH_CLEAR -> clearMatch()
             ACTION_RELOAD_LYRICS -> intent?.let { reloadLyrics(it) }
             ACTION_RELOAD_COVER -> reloadCover()
             ACTION_QUEUE_JUMP -> {
@@ -391,7 +453,10 @@ class MusicPlaybackService : MediaSessionService() {
             ACTION_SET_MODE, ACTION_SET_SPEED, ACTION_STOP,
             ACTION_APPLY_EQ, ACTION_RELOAD_COVER,
             ACTION_QUEUE_JUMP, ACTION_QUEUE_REMOVE, ACTION_QUEUE_CLEAR,
-            ACTION_QUEUE_ADD, ACTION_QUEUE_REMOVE_PATHS, ACTION_QUEUE_INSERT -> false
+            ACTION_QUEUE_ADD, ACTION_QUEUE_REMOVE_PATHS, ACTION_QUEUE_INSERT,
+            // 5 个匹配动作只做「搜元数据 / 探测 / 落盘 .lrcx」，不改变播放，不拉前台
+            ACTION_MATCH_SEARCH, ACTION_MATCH_PROBE, ACTION_MATCH_APPLY,
+            ACTION_MATCH_INSTRUMENTAL, ACTION_MATCH_CLEAR -> false
             else -> true
         }
     }
@@ -580,6 +645,13 @@ class MusicPlaybackService : MediaSessionService() {
             lastClusterMetadataKey = ""
             PlaybackStateHolder.setCoverArt(null)
             currentLines = loadLocalLyrics(song)
+            // 切歌即复位匹配链：取消在跑的搜索/探测、丢掉上一首的候选集，
+            // 并把广播状态清成「这一首还没有结论」，否则播放页会拿着上一首的候选开面板。
+            matchJob?.cancel()
+            matchJob = null
+            matchCandidates = emptyList()
+            matchCandidatesSongPath = null
+            handler.post { PlaybackStateHolder.setLyricMatchStatus(LyricMatchStatus(songPath = song.path)) }
             claimMediaControl()
             ensureForeground()
             updateNotification(song)
@@ -785,33 +857,33 @@ class MusicPlaybackService : MediaSessionService() {
             }
 
             val localDocument = metadataLoader.readLocalDocument(song)
-            val result = if (!localDocument?.lines.isNullOrEmpty()) {
-                SongMetadataLoader.LyricLoadResult(
-                    localDocument!!.lines,
-                    song.lrcPath,
-                    localDocument,
-                )
+            if (localDocument != null && localDocument.lines.isNotEmpty()) {
+                // 本地已有歌词：直接发布，并把 store 里记的匹配模式（已选定 / 纯音乐）广播出去。
+                if (playlist.getOrNull(currentIndex)?.path != song.path) return@launch
+                song.lrcPath?.let { persistSongLrcPath(song.path, it) }
+                currentLines = localDocument.lines
+                val state = metadataLoader.matchState(song)
+                withContext(Dispatchers.Main) {
+                    publishLyrics(song, localDocument)
+                    PlaybackStateHolder.setLyricMatchStatus(matchStatusOf(song, state))
+                }
             } else {
-                metadataLoader.loadLyrics(song)
-            } ?: return@launch
-
-            if (playlist.getOrNull(currentIndex)?.path != song.path) return@launch
-            result.lrcPath?.let { persistSongLrcPath(song.path, it) }
-            currentLines = result.lines
-            withContext(Dispatchers.Main) {
-                val p = exoPlayer
-                // 先写文档（行列表 + 文件内偏移），再灌本曲的用户偏移，最后才报进度：
-                // update() 只换行列表、不清偏移，顺序反了偏移会在本帧被覆盖成 0。
-                PlaybackStateHolder.setLyricDocument(result.document)
-                PlaybackStateHolder.timebase.setUserOffset(perSongLyricPrefs.offsetMs(song))
-                PlaybackStateHolder.update(
-                    song,
-                    p?.isPlaying == true,
-                    p?.currentPosition ?: 0L,
-                    currentLines,
-                    p?.duration?.coerceAtLeast(0L) ?: PlaybackStateHolder.durationMs
-                )
-                LyricsOverlayService.updateLyrics(applicationContext, PlaybackStateHolder.lyricState)
+                // 在线曲库自带的歌词接口是这首歌**自己的**词，仍排在联网搜索之前。
+                // 6.0 换掉了 loadLyrics 那条「联网盲搜」链，这一步必须显式保留，
+                // 否则在线曲库的歌会从「有词」退化成「去搜候选」。
+                val apiLyrics = runCatching { metadataLoader.loadOnlineApiLyrics(song) }.getOrNull()
+                if (apiLyrics != null) {
+                    if (playlist.getOrNull(currentIndex)?.path != song.path) return@launch
+                    apiLyrics.lrcPath?.let { persistSongLrcPath(song.path, it) }
+                    currentLines = apiLyrics.lines
+                    val state = metadataLoader.matchState(song)
+                    withContext(Dispatchers.Main) {
+                        publishLyrics(song, apiLyrics.document)
+                        PlaybackStateHolder.setLyricMatchStatus(matchStatusOf(song, state))
+                    }
+                } else {
+                    applyAutoMatchResult(song, metadataLoader.autoMatch(song))
+                }
             }
 
             // 落盘的旧歌词是 5.9.1 那批「有正文、没译文」的残缺数据时，先用旧的行把界面撑起来
@@ -824,20 +896,376 @@ class MusicPlaybackService : MediaSessionService() {
                 refreshed.lrcPath?.let { persistSongLrcPath(song.path, it) }
                 currentLines = refreshed.lines
                 withContext(Dispatchers.Main) {
-                    val p = exoPlayer
-                    PlaybackStateHolder.setLyricDocument(refreshed.document)
-                    PlaybackStateHolder.timebase.setUserOffset(perSongLyricPrefs.offsetMs(song))
-                    PlaybackStateHolder.update(
-                        song,
-                        p?.isPlaying == true,
-                        p?.currentPosition ?: 0L,
-                        currentLines,
-                        p?.duration?.coerceAtLeast(0L) ?: PlaybackStateHolder.durationMs
-                    )
-                    LyricsOverlayService.updateLyrics(applicationContext, PlaybackStateHolder.lyricState)
+                    publishLyrics(song, refreshed.document)
                 }
             }
         }
+    }
+
+    /**
+     * 把一份歌词文档发布到播放状态（唯一出口）。
+     *
+     * **顺序不可颠倒**：先写文档（行列表 + 文件内偏移），再灌本曲的用户偏移，最后才报进度 ——
+     * `update()` 只换行列表、不清偏移，顺序反了偏移会在本帧被覆盖成 0。
+     * 4 个调用点（本地词 / 在线接口词 / 自动采用 / 手动重载 / 用这一版）共用它，
+     * 免得某一条链漏掉「写悬浮歌词」这一步。**只能在主线程调用。**
+     */
+    private fun publishLyrics(song: Song, document: LyricDocument) {
+        val p = exoPlayer
+        PlaybackStateHolder.setLyricDocument(document)
+        PlaybackStateHolder.timebase.setUserOffset(perSongLyricPrefs.offsetMs(song))
+        PlaybackStateHolder.update(
+            song,
+            p?.isPlaying == true,
+            p?.currentPosition ?: 0L,
+            document.lines,
+            p?.duration?.coerceAtLeast(0L) ?: PlaybackStateHolder.durationMs,
+        )
+        LyricsOverlayService.updateLyrics(applicationContext, PlaybackStateHolder.lyricState)
+    }
+
+    /** 把 store 里的匹配记录翻成广播状态（本地已有词时用）。 */
+    private fun matchStatusOf(song: Song, state: SongMatchState): LyricMatchStatus = when (state.mode) {
+        MatchMode.INSTRUMENTAL -> LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.INSTRUMENTAL)
+        MatchMode.CONFIRMED -> LyricMatchStatus(
+            songPath = song.path,
+            phase = LyricMatchPhase.CONFIRMED,
+            currentProviderId = state.providerId,
+            currentTitle = state.trackTitle,
+        )
+        MatchMode.AUTO -> LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.NONE)
+    }
+
+    /**
+     * 自动流的统一收口：把 [AutoMatchResult] 映射成播放状态。
+     *
+     * 切歌首载与「取消匹配 / 撤销纯音乐后重跑」走的是同一套映射 —— 两处各写一遍
+     * 必然有一处漏掉「待确认时不能动已有歌词」这条。
+     *
+     * 每个分支都先比对「这首歌还在播吗」：异步回来时用户可能已经切走了。
+     */
+    private suspend fun applyAutoMatchResult(song: Song, auto: AutoMatchResult) {
+        if (playlist.getOrNull(currentIndex)?.path != song.path) return
+        when (auto) {
+            is AutoMatchResult.Adopted -> {
+                auto.load.lrcPath?.let { persistSongLrcPath(song.path, it) }
+                currentLines = auto.load.lines
+                withContext(Dispatchers.Main) {
+                    publishLyrics(song, auto.load.document)
+                    PlaybackStateHolder.setLyricMatchStatus(
+                        LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.NONE)
+                    )
+                }
+            }
+            is AutoMatchResult.NeedConfirm -> {
+                // 一个字都不写：不动已有歌词 / 文档，只把候选交给面板
+                matchCandidates = auto.candidates
+                matchCandidatesSongPath = song.path
+                val summaries = buildCandidateSummaries(song, auto.candidates)
+                withContext(Dispatchers.Main) {
+                    PlaybackStateHolder.setLyricMatchStatus(
+                        LyricMatchStatus(
+                            songPath = song.path,
+                            phase = LyricMatchPhase.NEEDS_CONFIRM,
+                            candidateCount = summaries.size,
+                            candidates = summaries,
+                        )
+                    )
+                }
+            }
+            AutoMatchResult.NoCandidate, AutoMatchResult.Backoff -> withContext(Dispatchers.Main) {
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.NO_CANDIDATE)
+                )
+            }
+            AutoMatchResult.Instrumental -> withContext(Dispatchers.Main) {
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.INSTRUMENTAL)
+                )
+            }
+            AutoMatchResult.OnlineDisabled -> withContext(Dispatchers.Main) {
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.DISABLED)
+                )
+            }
+        }
+    }
+
+    /** 候选摘要（面板行数据）。`hasTimeline` 一律从 null 起：先显示「正在确认…」，等探测结果。 */
+    private fun buildCandidateSummaries(
+        song: Song,
+        candidates: List<LyricCandidate>,
+    ): List<LyricCandidateSummary> {
+        val query = MatchQuery(
+            settings.lyricSearchTitle(song.path) ?: song.title,
+            settings.lyricSearchArtist(song.path) ?: song.artist,
+            song.durationMs,
+        )
+        return candidates.mapIndexed { index, c ->
+            LyricCandidateSummary(
+                index = index,
+                providerId = c.providerId,
+                title = c.title,
+                artist = c.artist,
+                durationSec = c.durationSec,
+                hasCover = c.coverUrl != null,
+                hasTimeline = null,
+                recommended = SongMatchPolicy.meetsAutoAdopt(
+                    query, MatchMeta(c.title, c.artist, c.durationSec)
+                ),
+            )
+        }
+    }
+
+    // ------------------------------------------------------------ 歌曲匹配（6.0）
+
+    /** 面板入口：现搜候选（忽略退避/纯音乐），结果替换候选集并广播。 */
+    private fun searchAndPublishMatch() {
+        val song = PlaybackStateHolder.currentSong ?: return
+        matchJob?.cancel()
+        matchJob = metadataScope.launch {
+            withContext(Dispatchers.Main) {
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.SEARCHING)
+                )
+            }
+            val list = runCatching { metadataLoader.searchCandidatesFor(song) }.getOrNull().orEmpty()
+            if (PlaybackStateHolder.currentSong?.path != song.path) return@launch
+            val summaries = buildCandidateSummaries(song, list)
+            matchCandidates = list
+            matchCandidatesSongPath = song.path
+            withContext(Dispatchers.Main) { publishCandidates(song, summaries) }
+        }
+    }
+
+    /** 候选集广播（主线程）：空 = 没有找到；非空 = 待确认。 */
+    private fun publishCandidates(song: Song, summaries: List<LyricCandidateSummary>) {
+        val status = if (summaries.isEmpty()) {
+            LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.NO_CANDIDATE)
+        } else {
+            LyricMatchStatus(
+                songPath = song.path,
+                phase = LyricMatchPhase.NEEDS_CONFIRM,
+                candidateCount = summaries.size,
+                candidates = summaries,
+            )
+        }
+        PlaybackStateHolder.setLyricMatchStatus(status)
+    }
+
+    /**
+     * 面板打开时补齐 `hasTimeline`（每个候选最多一次真实请求，结果被取词闭包的 memo 复用，
+     * 用户点「用这一版」时不会再发一次）。
+     *
+     * `Failed`（网络不通）不写结论，行内保持「正在确认…」—— 猜成「无歌词」会把一次断网
+     * 说成「这一版没有歌词」，用户就再也不会去点它了。
+     */
+    private fun probeMatch() {
+        val song = PlaybackStateHolder.currentSong ?: return
+        if (matchCandidatesSongPath != song.path || matchCandidates.isEmpty()) return
+        if (PlaybackStateHolder.lyricMatchStatus.probing) return
+        val targets = matchCandidates
+        matchJob?.cancel()
+        matchJob = metadataScope.launch {
+            withContext(Dispatchers.Main) { setProbing(song, true) }
+            try {
+                val timelines = targets.map { c ->
+                    when (val f = runCatching { c.fetch() }.getOrNull()) {
+                        is CandidateFetch.Doc -> f.timed
+                        CandidateFetch.NoLyric -> false
+                        CandidateFetch.Failed -> null
+                        null -> false
+                    }
+                }
+                if (PlaybackStateHolder.currentSong?.path != song.path) return@launch
+                withContext(Dispatchers.Main) { mergeTimelines(song, timelines) }
+            } finally {
+                // 协程被取消（切歌 / 又开了一次搜索）时也要把「正在确认」复位，
+                // 否则面板会永久停在探测态、再点也发不出新的探测。
+                handler.post {
+                    if (PlaybackStateHolder.lyricMatchStatus.probing) setProbing(song, false)
+                }
+            }
+        }
+    }
+
+    /** 只改 `probing` 一位（主线程）。 */
+    private fun setProbing(song: Song, probing: Boolean) {
+        val current = PlaybackStateHolder.lyricMatchStatus
+        if (current.songPath != song.path) return
+        PlaybackStateHolder.setLyricMatchStatus(current.copy(probing = probing))
+    }
+
+    /** 把探测结果并回候选摘要（主线程）。已探测过的行不再被覆盖。 */
+    private fun mergeTimelines(song: Song, timelines: List<Boolean?>) {
+        val current = PlaybackStateHolder.lyricMatchStatus
+        if (current.songPath != song.path) return
+        val merged = current.candidates.map { summary ->
+            if (summary.hasTimeline != null) {
+                summary
+            } else {
+                summary.copy(hasTimeline = timelines.getOrNull(summary.index))
+            }
+        }
+        PlaybackStateHolder.setLyricMatchStatus(current.copy(candidates = merged, probing = false))
+    }
+
+    /**
+     * 「用这一版」。
+     *
+     * 每条分支都必须走到 [PlaybackStateHolder.notifyLyricMatchResult]：播放页靠它解除
+     * 「正在换…」的忙碌态，漏一条就会让面板永久卡住。
+     */
+    private fun applyMatch(intent: Intent) {
+        val song = PlaybackStateHolder.currentSong
+        if (song == null) {
+            postMain { notifyMatchResult(LyricApplyOutcome.NO_SONG) }
+            return
+        }
+        val index = intent.getIntExtra(EXTRA_CANDIDATE_INDEX, -1)
+        val path = intent.getStringExtra(EXTRA_PATH)
+        if (path != null && path != song.path) {
+            postMain { notifyMatchResult(LyricApplyOutcome.CANCELLED, index) }
+            return
+        }
+        val candidate = matchCandidates.takeIf { matchCandidatesSongPath == song.path }?.getOrNull(index)
+        if (candidate == null) {
+            // 候选集已被切歌清掉 / 又搜过一次：让面板自己去重画
+            postMain { notifyMatchResult(LyricApplyOutcome.NO_CANDIDATE, index) }
+            return
+        }
+        if (!matchApplyInFlight.compareAndSet(false, true)) {
+            postMain { notifyMatchResult(LyricApplyOutcome.BUSY, index, candidate) }
+            return
+        }
+        metadataScope.launch {
+            try {
+                val state = metadataLoader.matchState(song)
+                if (state.mode == MatchMode.CONFIRMED && state.providerId == candidate.providerId &&
+                    state.trackTitle == candidate.title
+                ) {
+                    postMain { notifyMatchResult(LyricApplyOutcome.UNCHANGED, index, candidate) }
+                    return@launch
+                }
+                val result = metadataLoader.applyMatchedLyric(song, candidate)
+                val stillCurrent = PlaybackStateHolder.currentSong?.path == song.path
+                if (result.outcome == LyricApplyOutcome.APPLIED && stillCurrent) {
+                    if (result.coverReplaced && result.coverPath != null) {
+                        val coverPath = result.coverPath
+                        withContext(Dispatchers.Main) { PlaybackStateHolder.setCoverArt(coverPath) }
+                        // 专辑墙用专辑名做键、自己缓存位图，不通知就永远是旧图
+                        PlaybackStateHolder.invokeCoverCacheInvalidators(song)
+                    }
+                    result.lrcPath?.let { persistSongLrcPath(song.path, it) }
+                    val document = result.document
+                    if (document != null) {
+                        currentLines = document.lines
+                        withContext(Dispatchers.Main) {
+                            publishLyrics(song, document)
+                            PlaybackStateHolder.setLyricMatchStatus(confirmedStatus(song, candidate))
+                        }
+                    }
+                    postMain {
+                        notifyMatchResult(LyricApplyOutcome.APPLIED, index, candidate, result.coverReplaced)
+                    }
+                } else if (result.outcome == LyricApplyOutcome.APPLIED) {
+                    // 下载期间切了歌：`.lrcx` 已经落在那一首自己名下、store 也记好了，
+                    // 但界面已经是另一首歌的 —— 只回 CANCELLED，不去改当前广播状态
+                    // （改了会把新歌刚广播的「待确认 / 无候选」冲掉）。
+                    postMain { notifyMatchResult(LyricApplyOutcome.CANCELLED, index, candidate) }
+                } else {
+                    postMain { notifyMatchResult(result.outcome, index, candidate, false) }
+                }
+            } catch (_: Exception) {
+                postMain { notifyMatchResult(LyricApplyOutcome.IO_FAILED, index, candidate) }
+            } finally {
+                matchApplyInFlight.set(false)
+            }
+        }
+    }
+
+    /** 应用成功后的状态（主线程）：保留候选行，只把「当前歌词」指向新选中的那一版。 */
+    private fun confirmedStatus(song: Song, candidate: LyricCandidate): LyricMatchStatus {
+        val current = PlaybackStateHolder.lyricMatchStatus
+        val rows = if (current.songPath == song.path) current.candidates else emptyList()
+        return LyricMatchStatus(
+            songPath = song.path,
+            phase = LyricMatchPhase.CONFIRMED,
+            candidateCount = rows.size,
+            candidates = rows,
+            currentProviderId = candidate.providerId,
+            currentTitle = candidate.title,
+        )
+    }
+
+    /** 标记 / 撤销「这是纯音乐」。撤销后立刻回到自动挑（用户的意思就是「现在再找一次」）。 */
+    private fun setInstrumental(on: Boolean) {
+        val song = PlaybackStateHolder.currentSong ?: return
+        metadataScope.launch {
+            metadataLoader.setInstrumental(song, on)
+            if (PlaybackStateHolder.currentSong?.path != song.path) return@launch
+            withContext(Dispatchers.Main) {
+                if (on) {
+                    matchCandidates = emptyList()
+                    matchCandidatesSongPath = null
+                }
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(
+                        songPath = song.path,
+                        phase = if (on) LyricMatchPhase.INSTRUMENTAL else LyricMatchPhase.NONE,
+                    )
+                )
+            }
+            if (!on) runAutoMatch(song)
+        }
+    }
+
+    /** 「取消匹配，回到自动挑」：清记录后立刻重跑自动流（不删已落盘的歌词文件）。 */
+    private fun clearMatch() {
+        val song = PlaybackStateHolder.currentSong ?: return
+        metadataScope.launch {
+            metadataLoader.clearMatch(song)
+            runAutoMatch(song)
+        }
+    }
+
+    /** 重跑自动流（面板「取消匹配 / 撤销纯音乐」之后）。 */
+    private fun runAutoMatch(song: Song) {
+        matchJob?.cancel()
+        matchJob = metadataScope.launch {
+            withContext(Dispatchers.Main) {
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.SEARCHING)
+                )
+            }
+            val auto = runCatching { metadataLoader.autoMatch(song) }.getOrNull() ?: return@launch
+            applyAutoMatchResult(song, auto)
+        }
+    }
+
+    /** 从 IO 协程回主线程（`setLyricMatchStatus` / `notifyLyricMatchResult` 只能在主线程）。 */
+    private fun postMain(block: () -> Unit) {
+        handler.post {
+            runCatching(block).onFailure { android.util.Log.e(TAG, "postMain failed", it) }
+        }
+    }
+
+    /** 回报一次「用这一版」的结果。**只能在主线程调用。** */
+    private fun notifyMatchResult(
+        outcome: LyricApplyOutcome,
+        index: Int = -1,
+        candidate: LyricCandidate? = null,
+        coverReplaced: Boolean = false,
+    ) {
+        PlaybackStateHolder.notifyLyricMatchResult(
+            LyricMatchResult(
+                outcome = outcome,
+                candidateIndex = index,
+                title = candidate?.title,
+                providerId = candidate?.providerId,
+                coverReplaced = coverReplaced,
+            )
+        )
     }
 
     private fun songUri(song: Song): Uri {
@@ -1102,20 +1530,16 @@ class MusicPlaybackService : MediaSessionService() {
         metadataScope.launch {
             val result = metadataLoader.loadLyrics(song, forceOnline = true) ?: return@launch
             if (playlist.getOrNull(currentIndex)?.path != song.path) return@launch
+            // 手动重搜 = 用户自己重新挑过一次：旧的「人工匹配」记录不再成立，
+            // 否则下次切回来还会显示上一版的名字，而屏幕上已经是新搜到的词。
+            metadataLoader.clearMatch(song)
             result.lrcPath?.let { persistSongLrcPath(song.path, it) }
             currentLines = result.lines
             withContext(Dispatchers.Main) {
-                val p = exoPlayer
-                PlaybackStateHolder.setLyricDocument(result.document)
-                PlaybackStateHolder.timebase.setUserOffset(perSongLyricPrefs.offsetMs(song))
-                PlaybackStateHolder.update(
-                    song,
-                    p?.isPlaying == true,
-                    p?.currentPosition ?: 0L,
-                    currentLines,
-                    p?.duration?.coerceAtLeast(0L) ?: PlaybackStateHolder.durationMs
+                publishLyrics(song, result.document)
+                PlaybackStateHolder.setLyricMatchStatus(
+                    LyricMatchStatus(songPath = song.path, phase = LyricMatchPhase.NONE)
                 )
-                LyricsOverlayService.updateLyrics(applicationContext, PlaybackStateHolder.lyricState)
             }
         }
     }
@@ -1282,6 +1706,21 @@ class MusicPlaybackService : MediaSessionService() {
         const val ACTION_SET_SPEED = "set_speed"
         const val ACTION_RESUME = "resume"
         const val ACTION_SEEK = "seek"
+        /**
+         * 「点某一句歌词」：`EXTRA_SEEK` + `EXTRA_PATH`，seek 之后**保证起播**
+         * （暂停态点歌词行也要开始唱这一句）。要抢焦点/会话，所以进 [MEDIA_CONTROL_ACTIONS]。
+         */
+        const val ACTION_SEEK_AND_PLAY = "seek_and_play"
+        /** 面板现搜候选：忽略 24h 退避与纯音乐标记，不落盘。 */
+        const val ACTION_MATCH_SEARCH = "match_search"
+        /** 为当前候选补齐「有没有歌词 / 有没有时间轴」。 */
+        const val ACTION_MATCH_PROBE = "match_probe"
+        /** 「用这一版」：`EXTRA_CANDIDATE_INDEX` + `EXTRA_PATH`。 */
+        const val ACTION_MATCH_APPLY = "match_apply"
+        /** 标记 / 撤销纯音乐：`EXTRA_VALUE` = 1 标记 / 0 撤销。 */
+        const val ACTION_MATCH_INSTRUMENTAL = "match_instrumental"
+        /** 取消人工匹配，回到自动挑。 */
+        const val ACTION_MATCH_CLEAR = "match_clear"
         const val ACTION_RELOAD_LYRICS = "reload_lyrics"
         /** 重新加载当前曲目封面：无参数，绕过缓存快路重解析一次；纯元数据动作，不拉前台。 */
         const val ACTION_RELOAD_COVER = "reload_cover"
@@ -1317,12 +1756,15 @@ class MusicPlaybackService : MediaSessionService() {
         const val EXTRA_SPEED = "speed"
         const val EXTRA_SEARCH_TITLE = "search_title"
         const val EXTRA_SEARCH_ARTIST = "search_artist"
+        const val EXTRA_CANDIDATE_INDEX = "candidate_index"
+        const val EXTRA_PATH = "song_path"
+        const val EXTRA_VALUE = "value"
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 1001
         private const val TAG = "MusicPlaybackService"
         private val MEDIA_CONTROL_ACTIONS = setOf(
             ACTION_PLAY_INDEX, ACTION_TOGGLE, ACTION_PLAY, ACTION_PAUSE,
-            ACTION_NEXT, ACTION_PREV, ACTION_RESUME
+            ACTION_NEXT, ACTION_PREV, ACTION_RESUME, ACTION_SEEK_AND_PLAY
         )
 
         /** `data/PlaylistCache.kt` 里的队列文件名，清空队列时按名删除（那边没有 clear 接口）。 */

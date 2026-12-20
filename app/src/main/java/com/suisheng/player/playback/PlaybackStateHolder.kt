@@ -6,6 +6,8 @@ import com.suisheng.player.lrc.LyricDocument
 import com.suisheng.player.model.CoverReloadResult
 import com.suisheng.player.model.LibraryKind
 import com.suisheng.player.model.LrcLine
+import com.suisheng.player.model.LyricMatchResult
+import com.suisheng.player.model.LyricMatchStatus
 import com.suisheng.player.model.LyricState
 import com.suisheng.player.model.PlaybackMode
 import com.suisheng.player.model.Song
@@ -45,6 +47,16 @@ object PlaybackStateHolder {
         private set
 
     var coverReloadState: CoverReloadState = CoverReloadState.IDLE
+        private set
+
+    /**
+     * 当前曲目的歌曲匹配状态（持久状态）。
+     *
+     * 与 [coverReloadState] 同形态：读它的人随时能拿到「现在这首歌是什么情况」
+     * （待确认 / 无候选 / 纯音乐 / 已选定），而不是只靠一次性事件拼。
+     * 写入**只能在主线程**（与 [setCoverArt] 同纪律），服务侧必须切到 `Dispatchers.Main`。
+     */
+    var lyricMatchStatus: LyricMatchStatus = LyricMatchStatus()
         private set
 
     /**
@@ -97,6 +109,12 @@ object PlaybackStateHolder {
 
         /** 封面重载的一次性结果，不补发，避免页面重建后重复弹提示。 */
         fun onCoverReloadResult(result: CoverReloadResult) {}
+
+        /** 歌曲匹配状态的持久变化；新建 Listener 时也会补发一次。 */
+        fun onLyricMatchChanged(status: LyricMatchStatus) {}
+
+        /** 「用这一版」的一次性结果，不补发（页面重建后不该再弹一遍提示）。 */
+        fun onLyricMatchResult(result: LyricMatchResult) {}
     }
 
     fun addListener(listener: Listener) {
@@ -106,6 +124,7 @@ object PlaybackStateHolder {
         listener.onCoverChanged(coverArtPath)
         listener.onDurationChanged(durationMs)
         listener.onCoverReloadStateChanged(coverReloadState)
+        listener.onLyricMatchChanged(lyricMatchStatus)
     }
 
     fun removeListener(listener: Listener) {
@@ -239,6 +258,17 @@ object PlaybackStateHolder {
     /** 一次性结果事件：不写持久状态、不在 [addListener] 补发。 */
     fun notifyCoverReloadResult(result: CoverReloadResult) {
         listeners.forEach { it.onCoverReloadResult(result) }
+    }
+
+    /** 歌曲匹配状态的持久写入 + 广播。**只能在主线程调用。** */
+    fun setLyricMatchStatus(status: LyricMatchStatus) {
+        lyricMatchStatus = status
+        listeners.forEach { it.onLyricMatchChanged(status) }
+    }
+
+    /** 「用这一版」的一次性结果。**只能在主线程调用**，且不写持久状态。 */
+    fun notifyLyricMatchResult(result: LyricMatchResult) {
+        listeners.forEach { it.onLyricMatchResult(result) }
     }
 
     fun addCoverCacheInvalidator(fn: (Song) -> Unit) {
