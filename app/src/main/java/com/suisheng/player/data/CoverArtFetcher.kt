@@ -75,6 +75,15 @@ class CoverArtFetcher(private val context: Context) {
         return null
     }
 
+    /**
+     * 直接下载一张指定 URL 的封面到 [target]，成功返回目标文件路径。
+     *
+     * 「用这一版」换封面走这条：候选自带封面地址，不需要再去内嵌图 / 检索里找一遍。
+     * 内部仍复用 [downloadToFile]（先写 `.download` 再 rename），所以断网留下的是残片文件，
+     * 不会被当成有效封面；调用方（`SongMetadataLoader.commitCover`）还会再判一次可解码。
+     */
+    fun downloadCoverFromUrl(url: String, target: File): String? = downloadToFile(url, target)
+
     private fun extractEmbedded(song: Song): ByteArray? {
         if (com.suisheng.player.util.MediaPath.isStream(song.path)) return null
         val retriever = MediaMetadataRetriever()

@@ -8,7 +8,10 @@ import com.suisheng.player.lrc.LyricProviders
 import com.suisheng.player.model.CoverReloadOutcome
 import com.suisheng.player.model.CoverReloadResult
 import com.suisheng.player.model.LrcLine
+import com.suisheng.player.model.LyricApplyOutcome
+import com.suisheng.player.model.MatchMode
 import com.suisheng.player.model.Song
+import com.suisheng.player.model.SongMatchState
 import com.suisheng.player.util.MediaPath
 import java.io.File
 
@@ -23,6 +26,9 @@ class SongMetadataLoader(
 ) {
     /** 每首歌独立的歌词偏好（用户偏移、注音语种、指定渠道）。 */
     private val perSongPrefs = PerSongLyricPrefs(context)
+
+    /** 每首歌的匹配记录（人工选过哪一版 / 标过纯音乐 / 24h 退避）。 */
+    private val matchStore = SongMatchStore(context)
 
     /**
      * 封面写入的进程内锁。
@@ -107,6 +113,129 @@ class SongMetadataLoader(
             document.alignVersion < LyricDocument.ALIGN_VERSION_CURRENT &&
             document.lines.isNotEmpty()
 
+    // ---------------------------------------------------------------- 歌曲匹配（6.0）
+
+    /** 读一首歌的匹配记录（人工选过哪一版 / 标过纯音乐 / 24h 退避）。 */
+    fun matchState(song: Song): SongMatchState = matchStore.state(song)
+
+    /** 用户标 / 撤销「这是纯音乐」。 */
+    fun setInstrumental(song: Song, instrumental: Boolean) {
+        matchStore.setInstrumental(song, instrumental)
+    }
+
+    /**
+     * 「取消匹配，回到自动挑」：清掉记录。
+     *
+     * 刻意不删已经落盘的歌词文件 —— 那是用户看得见的文件，删掉属破坏性操作；
+     * 重跑自动流时若又匹配到同一版，本来就会把它覆盖回去。
+     */
+    fun clearMatch(song: Song) {
+        matchStore.clear(song)
+    }
+
+    /**
+     * 只搜候选（面板「没缓存时现搜」用）：不看纯音乐/退避，不落盘。
+     *
+     * 联网歌词总开关关着时直接返回空 —— 否则面板会摆出一堆点不动的候选。
+     */
+    fun searchCandidatesFor(song: Song): List<LyricCandidate> = rawSearch(song)
+
+    private fun rawSearch(song: Song): List<LyricCandidate> {
+        if (!settings.onlineLyricsEnabled) return emptyList()
+        val title = settings.lyricSearchTitle(song.path) ?: song.title
+        val artist = settings.lyricSearchArtist(song.path) ?: song.artist
+        val config = settings.lyricProviderConfig()
+        val preferWord = settings.lyricWordLevelEnabled
+        val override = perSongPrefs.providerOverride(song)
+        // 指定渠道优先，但取不到时仍按全局顺序兜底（与既有语义一致）。
+        val attempts = buildList {
+            if (override != null) add(override)
+            add(null)
+        }
+        for (only in attempts) {
+            val list = lyricFetcher.searchCandidates(
+                title, artist, song.durationMs, config, only, preferWord,
+            )
+            if (list.isNotEmpty()) return list
+        }
+        return emptyList()
+    }
+
+    /**
+     * 切歌首载时的自动匹配。
+     *
+     * 门槛见 [SongMatchPolicy.meetsAutoAdopt]：**过门槛之前一个字节都不写**；
+     * 过不了门槛就把候选交回面板 —— 「拿不准就问你一句，绝不偷偷换一版错的」。
+     * 无候选时记 24h 退避（[AutoMatchResult.Backoff]），期间不再发请求。
+     */
+    fun autoMatch(song: Song, nowMs: Long = System.currentTimeMillis()): AutoMatchResult {
+        val state = matchStore.state(song)
+        if (state.mode == MatchMode.INSTRUMENTAL) return AutoMatchResult.Instrumental
+        if (!settings.onlineLyricsEnabled) return AutoMatchResult.OnlineDisabled
+        if (state.isAutoBackoff(nowMs)) return AutoMatchResult.Backoff
+
+        val query = MatchQuery(
+            settings.lyricSearchTitle(song.path) ?: song.title,
+            settings.lyricSearchArtist(song.path) ?: song.artist,
+            song.durationMs,
+        )
+        val candidates = rawSearch(song)
+        if (candidates.isEmpty()) {
+            matchStore.markNoCandidate(song, nowMs)
+            return AutoMatchResult.NoCandidate
+        }
+
+        for (c in candidates) {
+            if (!SongMatchPolicy.meetsAutoAdopt(query, MatchMeta(c.title, c.artist, c.durationSec))) continue
+            val fetched = c.fetch() as? CandidateFetch.Doc ?: continue
+            if (!fetched.timed || fetched.document.lines.isEmpty()) continue
+            // 落盘失败（目录不可写 / SAF 授权丢了）时不谎报成功：退回「让用户点一下」，
+            // 用户点「用这一版」时会再走一次落盘并拿到 IO_FAILED 这个具体原因。
+            val saved = LyricFileStore.saveDocument(context, song, fetched.document)
+                ?: return AutoMatchResult.NeedConfirm(candidates)
+            matchStore.markAutoAdopted(song, c, nowMs)
+            return AutoMatchResult.Adopted(
+                LyricLoadResult(fetched.document.lines, saved, fetched.document),
+                c,
+            )
+        }
+        // 有候选但一条都不过门槛：清掉 24h 退避位，**不写任何歌词**。
+        matchStore.markPending(song, nowMs)
+        return AutoMatchResult.NeedConfirm(candidates)
+    }
+
+    /**
+     * 「用这一版」：完全独立的落盘链，**不经过** [loadLyrics]（那条会再联网盲搜一次）。
+     *
+     * 歌词写 `.lrcx`（永不覆盖用户手放的 `.lrc`）；封面走 [replaceCoverFromUrl] 的原子替换，
+     * 只有真的换了图才回报 `coverReplaced` —— 失败时原封面必须原样保留。
+     */
+    fun applyMatchedLyric(song: Song, candidate: LyricCandidate): LyricApplyResult {
+        if (!settings.onlineLyricsEnabled) return LyricApplyResult(LyricApplyOutcome.ONLINE_DISABLED)
+        return when (val fetched = candidate.fetch()) {
+            CandidateFetch.Failed -> LyricApplyResult(LyricApplyOutcome.NETWORK_FAILED)
+            CandidateFetch.NoLyric -> LyricApplyResult(LyricApplyOutcome.NO_LYRIC)
+            is CandidateFetch.Doc -> {
+                if (!fetched.timed || fetched.document.lines.isEmpty()) {
+                    return LyricApplyResult(LyricApplyOutcome.NO_TIMELINE)
+                }
+                val saved = LyricFileStore.saveDocument(context, song, fetched.document)
+                    ?: return LyricApplyResult(LyricApplyOutcome.IO_FAILED)
+                val cover = candidate.coverUrl?.let { replaceCoverFromUrl(song, it) }
+                    ?: CoverReloadResult(CoverReloadOutcome.NO_SOURCE)
+                val replaced = cover.outcome == CoverReloadOutcome.UPDATED
+                matchStore.markConfirmed(song, candidate, coverReplaced = replaced)
+                LyricApplyResult(
+                    LyricApplyOutcome.APPLIED,
+                    fetched.document,
+                    saved,
+                    cover.path.takeIf { replaced },
+                    replaced,
+                )
+            }
+        }
+    }
+
     /**
      * 读取封面（播放链路唯一入口）。
      *
@@ -141,13 +270,53 @@ class SongMetadataLoader(
      * 而 loader 是服务里的单例，够用。
      */
     fun reloadCover(song: Song): CoverReloadResult = synchronized(coverWriteLock) {
+        val result = commitCover(song) { tmp ->
+            coverFetcher.fetch(
+                song,
+                tmp,
+                allowOnline = settings.onlineCoverEnabled,
+                onlineMusicApi = onlineMusicApi,
+                preferEmbedded = false,
+            )
+        }
+        // 「没有可用的新图」有两种原因，用户看到的话必须分开：开关关着 vs 真的没有。
+        // 这个映射只在 reloadCover 这一侧做 —— replaceCoverFromUrl 拿的是明确的 URL，
+        // 没有图就是没有图，不该说成「在线封面关着」。
+        if (result.outcome == CoverReloadOutcome.NO_SOURCE && !settings.onlineCoverEnabled) {
+            CoverReloadResult(CoverReloadOutcome.ONLINE_DISABLED)
+        } else {
+            result
+        }
+    }
+
+    /**
+     * 用指定 URL 换封面（「用这一版」带封面时走这条）。
+     *
+     * 与 [reloadCover] 共用 [commitCover] 与同一把锁：两者写的都是同一首歌的同一个缓存文件，
+     * 并发时后写的一方会把对方的图盖掉。语义差别只在图的来源 —— 这里只下这一张，
+     * 不做「先网络再内嵌」的兜底，因为调用方要的就是候选自带的那张图。
+     */
+    fun replaceCoverFromUrl(song: Song, url: String): CoverReloadResult = synchronized(coverWriteLock) {
+        commitCover(song) { tmp -> coverFetcher.downloadCoverFromUrl(url, tmp) }
+    }
+
+    /**
+     * 封面「原子替换」的唯一实现：`reloadCover` 与 [replaceCoverFromUrl] 都走这里。
+     *
+     * [produce] 负责把候选图写到 `tmp`，返回非空 = 拿到了图。调用方**必须**已持有
+     * [coverWriteLock]（这里不再自己加锁，否则两处各加一次就成了递归锁的语义误会）。
+     *
+     * 结果只可能是 UPDATED / UNCHANGED / NO_SOURCE / NOT_DECODABLE / IO_FAILED ——
+     * BUSY / NO_SONG / CANCELLED 由服务侧给，ONLINE_DISABLED 由 [reloadCover] 映射。
+     */
+    private fun commitCover(song: Song, produce: (File) -> String?): CoverReloadResult {
         val cache = coverCacheFile(song)
-        val parent = cache.parentFile ?: return@synchronized CoverReloadResult(CoverReloadOutcome.IO_FAILED)
+        val parent = cache.parentFile ?: return CoverReloadResult(CoverReloadOutcome.IO_FAILED)
         val tmp = File(parent, "${cache.name}.tmp")
         val bak = File(parent, "${cache.name}.bak")
 
         // 自愈：上一次进程在两次 rename 之间被杀，正式缓存没了但备份还在。
-        // 5.9.1 在函数开头把 bak 无条件删掉，等于把唯一可用的图也销毁了。
+        // 早先的实现在函数开头把 bak 无条件删掉，等于把唯一可用的图也销毁了。
         if (!cache.exists() && bak.exists()) {
             if (isDecodable(bak)) {
                 runCatching { bak.renameTo(cache) }
@@ -159,43 +328,31 @@ class SongMetadataLoader(
 
         var replaced = false
         try {
-            val fetched = coverFetcher.fetch(
-                song,
-                tmp,
-                allowOnline = settings.onlineCoverEnabled,
-                onlineMusicApi = onlineMusicApi,
-                preferEmbedded = false,
-            )
+            val fetched = produce(tmp)
             if (fetched == null || !tmp.exists() || tmp.length() <= 0L) {
-                // 没有可用的新图：本地没内嵌、网络也没搜到。区分「开关关着」和「真的没有」
-                return@synchronized CoverReloadResult(
-                    if (settings.onlineCoverEnabled) {
-                        CoverReloadOutcome.NO_SOURCE
-                    } else {
-                        CoverReloadOutcome.ONLINE_DISABLED
-                    }
-                )
+                // 没有可用的新图：来源给不出东西。具体是不是「开关关着」由调用方判。
+                return CoverReloadResult(CoverReloadOutcome.NO_SOURCE)
             }
             if (!isDecodable(tmp)) {
-                return@synchronized CoverReloadResult(CoverReloadOutcome.NOT_DECODABLE)
+                return CoverReloadResult(CoverReloadOutcome.NOT_DECODABLE)
             }
             // 新图与旧图逐字节相同：最常见于「本地只有一张内嵌封面，网络也没更好的」。
             // 这不叫失败 —— 但也不能报「已更新」，否则用户会以为按钮没生效。
             if (cache.exists() && sameContent(tmp, cache)) {
-                return@synchronized CoverReloadResult(CoverReloadOutcome.UNCHANGED, cache.absolutePath)
+                return CoverReloadResult(CoverReloadOutcome.UNCHANGED, cache.absolutePath)
             }
             val hadCache = cache.exists()
             if (hadCache && !cache.renameTo(bak)) {
-                return@synchronized CoverReloadResult(CoverReloadOutcome.IO_FAILED)
+                return CoverReloadResult(CoverReloadOutcome.IO_FAILED)
             }
             if (!tmp.renameTo(cache)) {
                 if (hadCache) runCatching { bak.renameTo(cache) }
-                return@synchronized CoverReloadResult(CoverReloadOutcome.IO_FAILED)
+                return CoverReloadResult(CoverReloadOutcome.IO_FAILED)
             }
             replaced = true
-            CoverReloadResult(CoverReloadOutcome.UPDATED, cache.absolutePath)
+            return CoverReloadResult(CoverReloadOutcome.UPDATED, cache.absolutePath)
         } catch (_: Exception) {
-            CoverReloadResult(CoverReloadOutcome.IO_FAILED)
+            return CoverReloadResult(CoverReloadOutcome.IO_FAILED)
         } finally {
             runCatching { tmp.delete() }
             if (replaced) {
@@ -214,7 +371,14 @@ class SongMetadataLoader(
         return runCatching { a.readBytes().contentEquals(b.readBytes()) }.getOrDefault(false)
     }
 
-    private fun loadOnlineApiLyrics(song: Song): LyricLoadResult? {
+    /**
+     * 在线曲库自带的歌词接口（`online_api`）。
+     *
+     * 6.0 起由播放服务显式调用：它是这首歌**自己的**词，排在联网搜索之前，
+     * 所以不能藏在 [loadLyrics] 的整条链里 —— 那条链在 6.0 已经换成
+     * [autoMatch]（带门槛、带候选），会把这一步漏掉。
+     */
+    fun loadOnlineApiLyrics(song: Song): LyricLoadResult? {
         if (!settings.onlineLyricsEnabled) return null
         val api = onlineMusicApi ?: return null
         val parts = MediaPath.parseOnline(song.path) ?: return null
