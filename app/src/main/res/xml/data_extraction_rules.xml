@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  备份 / 换机迁移排除规则（API 31+，Android 12 起走 `android:dataExtractionRules`）。
+
+  两条通道各写一份、内容完全相同：`cloud-backup` 是云备份，`device-transfer` 是换机
+  直传。只写一条会出现「云备份干净、换机时照样带走」的缺口。
+
+  三个文件与 `backup_rules.xml` 一一对应（那边的注释写了为什么只摘这三个）。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="mp3_player_settings.xml" />
+        <exclude domain="file" path="online_library.json" />
+        <exclude domain="file" path="song_match_state.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mp3_player_settings.xml" />
+        <exclude domain="file" path="online_library.json" />
+        <exclude domain="file" path="song_match_state.json" />
+    </device-transfer>
+</data-extraction-rules>

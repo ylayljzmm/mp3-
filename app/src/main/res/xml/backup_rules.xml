@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  备份排除规则（API ≤30，Android 11 及以下走 `android:fullBackupContent`）。
+
+  为什么只排除这三个文件、而不直接关 `allowBackup`：关掉会连用户收藏、歌单一起不备份，
+  那超出了「不要把设置与在线库带走」的诉求。这里只把「本机状态」摘出去：
+  ① `mp3_player_settings.xml`（`SettingsRepository.PREFS_NAME`）—— 偏好与接口地址；
+  ② `online_library.json`（在线曲库索引）—— 换个设备就没有意义，还会带出接口地址；
+  ③ `song_match_state.json`（6.0 每曲匹配记录）—— 只对这台设备上的这些文件成立。
+
+  `path` 写的是**完整文件名**（含 `.xml` 后缀），写短了规则会静默不生效。
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="mp3_player_settings.xml" />
+    <exclude domain="file" path="online_library.json" />
+    <exclude domain="file" path="song_match_state.json" />
+</full-backup-content>

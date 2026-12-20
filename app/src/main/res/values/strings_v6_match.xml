@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  6.0 歌曲匹配 / 歌词手势的全部新增文案。
+
+  写文案的三条约束（都在这里一次落好，后面加面板不用再想）：
+  ① 一律中性中文，**不出现任何平台品牌字面量** —— 平台可读名只能从渠道注册表
+     （`LyricProviderCatalog` 的 labelRes）取，这样以后加渠道时 UI 零改动；
+  ② 不出现内部词（渠道 id、score、provider 之类），用户看到的只有「歌名 / 歌手 /
+     时长 / 哪个平台 / 有没有歌词和封面」；
+  ③ 失败一律说清「为什么」+「还是原来的」—— 用户最关心的是「我刚才那版还在不在」。
+-->
+<resources>
+
+    <!-- 更多面板第 6 项 -->
+    <string name="more_song_match">歌曲匹配…</string>
+
+    <!-- 候选面板 -->
+    <string name="song_match_panel_title">哪一版是你在听的？</string>
+    <string name="song_match_search_other">搜别的版本</string>
+    <string name="song_match_current">当前歌词：%1$s</string>
+    <string name="song_match_current_none">当前歌词：无（可以用下面任意一版）</string>
+    <string name="song_match_current_clear">点这里取消匹配，回到自动挑</string>
+    <string name="song_match_hint_pick">点「用这一版」即换上，歌词和封面会一起更新</string>
+    <string name="song_match_hint_searching">正在找…</string>
+    <string name="song_match_hint_empty">没有找到这首的歌词</string>
+    <string name="song_match_row_apply">用这一版</string>
+    <string name="song_match_row_applying">正在换…</string>
+    <string name="song_match_recommended">推荐</string>
+    <string name="song_match_meta_diff">差 %1$d 秒</string>
+    <string name="song_match_meta_same">时长一致</string>
+    <string name="song_match_meta_no_duration">无时长信息</string>
+    <string name="song_match_flag_lyric">有歌词</string>
+    <string name="song_match_flag_no_lyric">无歌词</string>
+    <string name="song_match_flag_plain">无时间轴</string>
+    <string name="song_match_flag_cover">有封面</string>
+    <string name="song_match_flag_no_cover">无封面</string>
+    <string name="song_match_flag_checking">正在确认…</string>
+    <string name="song_match_instrumental_mark">这是纯音乐</string>
+    <string name="song_match_instrumental_unmark">取消纯音乐标记</string>
+
+    <!-- 歌词区提示条 / 自绘胶囊 -->
+    <string name="lyric_notice_pending">找到 %1$d 个可能 · 点此确认</string>
+    <string name="lyric_notice_none">没有找到这首的歌词 · 点此匹配</string>
+    <string name="lyric_notice_instrumental">纯音乐（你标记的）· 点此撤销</string>
+    <string name="lyric_notice_searching">正在找歌词…</string>
+    <string name="lyric_return_current">回到当前</string>
+
+    <!-- 「用这一版」的结果提示（一行、2 秒、不打断播放） -->
+    <string name="lyric_apply_applied">歌词已换成：%1$s</string>
+    <string name="lyric_apply_applied_lyric_only">歌词已换，这一版没有封面（原封面保留）</string>
+    <string name="lyric_apply_unchanged">已经是这一版了</string>
+    <string name="lyric_apply_no_timeline">这几个结果没有时间轴，没换（原来的歌词还在）</string>
+    <string name="lyric_apply_no_lyric">没取到这一版的歌词，原来的歌词还在</string>
+    <string name="lyric_apply_network">网络不通，没换成，还是原来的歌词</string>
+    <string name="lyric_apply_online_disabled">联网歌词是关着的，没去搜</string>
+    <string name="lyric_apply_io_failed">写不进歌词文件，还是原来的歌词</string>
+    <string name="lyric_apply_busy">正在换上一版，请稍后再试</string>
+    <string name="lyric_apply_no_song">当前没有正在播放的歌曲</string>
+    <!-- 6.0 的渠道都不会产生它；先落位，6.1 接平台账号时直接用 -->
+    <string name="lyric_apply_needs_membership">这一版需要会员才能取到歌词，没换</string>
+
+</resources>
