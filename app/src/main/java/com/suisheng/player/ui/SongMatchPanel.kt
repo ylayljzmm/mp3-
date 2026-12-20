@@ -114,7 +114,7 @@ class SongMatchPanel private constructor(
         binding.matchCurrent.contentDescription = ctx.getString(R.string.song_match_current_clear)
         binding.matchCurrent.setOnClickListener {
             // 没有当前歌词时这一行只是说明文字，点了不做任何事
-            if (this.state?.currentLabel != null) callbacks?.onClearMatch()
+            if (this.state?.currentLabel != null) callbacks?.onClearMatch?.invoke()
         }
 
         // 联网歌词总开关关着 ⇒ 「搜别的版本」点了也白点（服务会直接回 ONLINE_DISABLED）
@@ -122,7 +122,7 @@ class SongMatchPanel private constructor(
         binding.matchSearchOther.alpha = if (state.onlineLyricsEnabled) 1f else 0.45f
         binding.matchSearchOther.setOnClickListener {
             if (this.state?.onlineLyricsEnabled != true) return@setOnClickListener
-            callbacks?.onSearchOther()
+            callbacks?.onSearchOther?.invoke()
         }
 
         binding.matchHint.text = hintText(ctx, state)
@@ -133,7 +133,7 @@ class SongMatchPanel private constructor(
             if (state.instrumental) R.string.song_match_instrumental_unmark
             else R.string.song_match_instrumental_mark
         )
-        binding.matchInstrumental.setOnClickListener { callbacks?.onToggleInstrumental() }
+        binding.matchInstrumental.setOnClickListener { callbacks?.onToggleInstrumental?.invoke() }
     }
 
     fun dismiss() {
@@ -168,7 +168,7 @@ class SongMatchPanel private constructor(
             val apply = View.OnClickListener {
                 // 忙碌态以**当前**这一帧为准（闭包里的 state 可能是上一帧的）
                 if (this.state?.busyRowIndex != null) return@OnClickListener
-                callbacks?.onApply(row.index)
+                callbacks?.onApply?.invoke(row.index)
             }
             item.candidateApply.setOnClickListener(apply)
             // 整行同动作：按钮只有 96dp 宽，车机上点行比点按钮容易得多

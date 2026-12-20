@@ -292,7 +292,7 @@ class ScrollLyricView @JvmOverloads constructor(
                 downX = event.x
                 downY = event.y
                 lastY = event.y
-                downAt = event.time
+                downAt = event.eventTime
                 dragging = false
                 longPressed = false
                 removeCallbacks(longPressRunnable)
@@ -322,7 +322,7 @@ class ScrollLyricView @JvmOverloads constructor(
                 val moved = hypot(event.x - downX, event.y - downY)
                 if (dragging) {
                     snapToNearestLine()
-                } else if (!longPressed && event.time - downAt < TAP_MAX_MS && moved < dragSlopPx) {
+                } else if (!longPressed && event.eventTime - downAt < TAP_MAX_MS && moved < dragSlopPx) {
                     handleTap(event.x, event.y)
                 }
                 dragging = false

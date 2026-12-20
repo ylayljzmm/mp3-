@@ -838,6 +838,8 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         if (!panel.isShowing) {
             matchPanel = null
             matchBusyRowIndex = null
+            // 与 dismissMatchPanel 同口径：面板没了，探测去重键也不再有效
+            probeRequestedKey = null
             return
         }
         val ctx = context ?: return
@@ -848,6 +850,9 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         matchPanel?.dismiss()
         matchPanel = null
         matchBusyRowIndex = null
+        // 探测去重键跟着面板一起失效：探测那次要是断网（服务不写结论、行内仍是「正在确认…」），
+        // 留着同一个 key 会把「关掉面板再打开」的第二次探测直接挡掉，面板就永久卡在确认中。
+        probeRequestedKey = null
     }
 
     private fun matchCallbacks(): SongMatchPanel.Callbacks = SongMatchPanel.Callbacks(
