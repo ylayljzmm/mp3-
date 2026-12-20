@@ -90,6 +90,15 @@ class SongMatchPanel private constructor(
     private var state: State? = null
 
     /**
+     * 面板还在屏幕上吗。
+     *
+     * 用户点空白 / 按返回键就能把它关掉（`Dialog` 自己 dismiss），那时播放页还握着这个
+     * 对象 —— 用它判一下，避免继续往一个已经消失的对话框里画、也避免为它发无用的探测。
+     */
+    val isShowing: Boolean
+        get() = runCatching { dialog.isShowing }.getOrDefault(false)
+
+    /**
      * 重绘整张面板。
      *
      * 每次都整棵重建候选行（≤3 行，成本可以忽略）：行数会随搜索变化，

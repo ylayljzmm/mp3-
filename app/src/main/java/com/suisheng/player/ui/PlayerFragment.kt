@@ -657,8 +657,9 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
      */
     override fun onLyricMatchChanged(status: LyricMatchStatus) {
         refreshLyricNotice()
-        if (matchPanel == null) return
         refreshMatchPanel()
+        // 面板不在了（没开过 / 用户已经关掉）就不必再发探测
+        if (matchPanel == null) return
         requestProbeIfNeeded(status)
     }
 
@@ -831,9 +832,14 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         }
     }
 
-    /** 面板重画（面板没开着就什么都不做）。 */
+    /** 面板重画（面板没开着 / 已被用户关掉就什么都不做，顺手把引用清掉）。 */
     private fun refreshMatchPanel() {
         val panel = matchPanel ?: return
+        if (!panel.isShowing) {
+            matchPanel = null
+            matchBusyRowIndex = null
+            return
+        }
         val ctx = context ?: return
         panel.update(buildMatchState(ctx, PlaybackStateHolder.lyricMatchStatus))
     }
