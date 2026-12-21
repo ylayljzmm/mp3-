@@ -702,7 +702,7 @@ class MusicPlaybackService : MediaSessionService() {
         val messages = ArrayList<String>(2)
         val resolved = outcome.resolved
         val switchedFrom = resolved?.switchedFrom
-        if (switchedFrom != null && resolved != null &&
+        if (resolved != null && switchedFrom != null &&
             MusicSources.isKnown(switchedFrom) && MusicSources.isKnown(resolved.usedSource)
         ) {
             messages.add(

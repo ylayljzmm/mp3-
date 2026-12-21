@@ -42,8 +42,7 @@ object CookieSanitizer {
             if (name.lowercase() in ATTRIBUTE_NAMES) continue
             if (name.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) continue
             if (value.any { it.code < 0x20 || it.code == 0x7F }) continue
-            // 同名后者覆盖前者：先删再放，保持「最后出现的位置」也靠后
-            values.remove(name)
+            // 同名后者覆盖前者（原位替换，保持首次出现的顺序不变）
             values[name] = value
         }
         if (values.isEmpty()) return null

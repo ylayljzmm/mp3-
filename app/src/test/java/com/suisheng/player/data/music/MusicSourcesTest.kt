@@ -68,9 +68,10 @@ class MusicSourcesTest {
         val first = songs[0]
         assertEquals("晴天", first.title)
         assertEquals("周杰伦", first.artist)
-        assertEquals("叶惠美", first.album)
-        assertEquals(269_000L, first.durationMs)
+        // 专辑名写入 path 的 album 参数（Song.album 是在线库回填用的可选字段）
         val parts = MediaPath.parseOnline(first.path)
+        assertEquals("叶惠美", parts?.album)
+        assertEquals(269_000L, first.durationMs)
         assertEquals(MusicSources.KUWO, parts?.source)
         assertEquals("51685512", parts?.trackId)
     }
