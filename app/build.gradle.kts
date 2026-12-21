@@ -11,8 +11,8 @@ android {
         applicationId = "com.suisheng.player"
         minSdk = 24
         targetSdk = 34
-        versionCode = 69
-        versionName = "6.1.0"
+        versionCode = 70
+        versionName = "6.1.1"
     }
 
     buildTypes {

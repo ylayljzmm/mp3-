@@ -3,36 +3,33 @@ package com.suisheng.player.ui
 import kotlin.math.cos
 
 /**
- * 黑胶沟槽光照剖面（纯数据，无 Android 依赖，便于 JVM 单测）。
+ * 黑胶沟槽纹理剖面（纯数据，无 Android 依赖，便于 JVM 单测）。
  *
- * ## 这张表是从哪来的
+ * ## 视觉逻辑
  *
- * 对 QQ 音乐的 `player_vinyl_disc_lighting.png`（735×735 RGBA）做 180 角度平均后，
- * 同时取 **RGB 与 alpha** 得到。关键事实：**两条 alpha≈255 的环，RGB 是 (0,0,0)**，
- * 也就是不透明的**纯黑分隔环**，不是白亮圈。
- *
- * 早期版本的方案文档把 alpha 通道当成了亮度，写成「两条 alpha=255 的纯白亮环」，
- * 那是错的。用 alpha 判断「亮」只有在 RGB 恒定接近白色时成立，这张图不满足。
- *
- * 正确的视觉逻辑是三层：
+ * 盘面是纯黑底，沟槽纹理由径向剖面叠在底上，三层观感：
  *  ① 内圈 f<0.50：沟槽是**白色**（RGB 209–245）但 alpha 很低（9–42）——
  *     半透明白线叠在纯黑盘面上 → 细灰纹；
  *  ② f=0.55 / f=0.63：**不透明纯黑环**，作用是在视觉上把内圈和外圈**切开**；
  *  ③ f>0.64：沟槽变成**深灰**（RGB 14–37）但 alpha 很高（66–216）——
- *     读起来是「被斜光扫过的深色沟槽」，比内圈的细白纹更实更沉。
+ *     读起来是更实更沉的深色沟槽。
  *
- * ## 三个调制
+ * ## 两个调制
  *
  * 1. **径向剖面**（[PLATE]）：`(f, gray, alpha)` 三元组，按 f 线性插值。
- * 2. **角度调制**（[angularGain]）：亮部固定在 190°（实测 180°–210° 最亮），
- *    幅度随半径变大（f=0.30 时 ±3 倍，f=0.85 时 ±1.7 倍）。这是「斜光」的来源。
- * 3. **高频条纹**（[stripeGain]）：f>0.64 之后叠加 `0.86 + 0.14·cos(2πf·110)`，
- *    让外圈沟槽密集起来，对应实测的 f=0.86 alpha 156 / f=0.94 alpha 87 起伏。
+ * 2. **高频条纹**（[stripeGain]）：f>0.64 之后叠加 `0.86 + 0.14·cos(2πf·110)`，
+ *    让外圈沟槽密集起来。
+ *
+ * ## 为什么没有角度调制（6.1.1）
+ *
+ * 旧版曾按方位角叠一个「斜光」增益，亮部固定在某一个角度；纹理跟着盘转，
+ * 观感就是一道亮斑每圈扫过盘面（像探照灯）。现在去掉角度调制，纹理**径向对称**：
+ * 沟槽一圈均匀，旋转时不再有亮斑；转动感只来自封面本身。
  *
  * ## 为什么环不参与调制
  *
  * [finalAlpha] 对 base alpha ≥ 250 的采样点直接返回 255：纯黑环必须整圈都是
- * 不透明黑，否则在暗侧会被角度调制压到 218，露出一截沟槽，环就断了。
+ * 不透明黑，否则会被条纹压出缺口。
  */
 object VinylSheenProfile {
 
@@ -75,51 +72,20 @@ object VinylSheenProfile {
         floatArrayOf(1.00f, 20f, 9f),
     )
 
-    /** 亮部方位角（度，从 +x 顺时针）。实测 180°–210° 最亮，取中值。 */
-    const val LOBE_DEGREES = 190f
-
-    /** 角度调制的起始半径：内圈几乎不调制，往盘沿逐渐变强。 */
-    private const val AMP_START_F = 0.45f
-
-    /** 角度调制的跨度。 */
-    private const val AMP_SPAN_F = 0.40f
-
-    /** base alpha 达到这个值就认定是黑环，整圈不参与调制。 */
+    /** base alpha 达到这个值就认定是黑环，整圈不参与条纹调制。 */
     private const val RING_ALPHA = 250f
 
     /** 高频条纹只作用在外圈（内圈沟槽是稀疏的白细纹）。 */
     private const val STRIPE_START_F = 0.64f
 
-    /** 外圈条纹圈数：实测大约每 1% 半径一条，110 周期的观感最接近。 */
+    /** 外圈条纹圈数：每 1% 半径约一条。 */
     private const val STRIPE_FREQUENCY = 110f
 
     /** 径向灰度（线性插值）。 */
     fun gray(f: Float): Float = sample(f, 1)
 
-    /** 径向 alpha（**未**做角度调制与条纹，即剖面表里的原值）。 */
+    /** 径向 alpha（**未**做条纹调制，即剖面表里的原值）。 */
     fun alpha(f: Float): Float = sample(f, 2)
-
-    /**
-     * 角度调制幅度：`0.10 + 0.42 · clamp((f−0.45)/0.40)`。
-     *
-     * f≤0.45 时是 0.10（几乎不调制），f≥0.85 时是 0.52（强弱比约 3:1）。
-     */
-    fun angularAmp(f: Float): Float {
-        val t = ((f - AMP_START_F) / AMP_SPAN_F).coerceIn(0f, 1f)
-        return 0.10f + 0.42f * t
-    }
-
-    /**
-     * 角度增益：`1 + amp·(cos(Δ) + 0.30·cos(2Δ))`，Δ 是相对 [LOBE_DEGREES] 的夹角。
-     *
-     * 二次谐波让亮部的衰减比纯 cos 更「聚」，与实测的 max/avg 比值吻合。
-     */
-    fun angularGain(f: Float, degrees: Float): Float {
-        val delta = Math.toRadians((degrees - LOBE_DEGREES).toDouble())
-        val amp = angularAmp(f).toDouble()
-        val gain = 1.0 + amp * (cos(delta) + 0.30 * cos(2.0 * delta))
-        return gain.toFloat().coerceAtLeast(0f)
-    }
 
     /** 外圈高频条纹增益（f≤0.64 恒为 1，不改变内圈）。 */
     fun stripeGain(f: Float): Float {
@@ -128,14 +94,15 @@ object VinylSheenProfile {
     }
 
     /**
-     * 最终像素 alpha：`baseAlpha · 角度增益 · 条纹增益`，钳到 0–255。
+     * 最终像素 alpha：`baseAlpha · 条纹增益`，钳到 0–255。
      *
-     * 黑环（base alpha ≥ 250）**直接返回 255**，不参与任何调制 —— 见类文档最后一段。
+     * 黑环（base alpha ≥ 250）**直接返回 255**，不参与任何调制。
+     * 与方位角无关 —— 径向对称，旋转时不会出现跟着盘转的亮斑。
      */
-    fun finalAlpha(f: Float, degrees: Float): Float {
+    fun finalAlpha(f: Float): Float {
         val base = alpha(f)
         if (base >= RING_ALPHA) return 255f
-        return (base * angularGain(f, degrees) * stripeGain(f)).coerceIn(0f, 255f)
+        return (base * stripeGain(f)).coerceIn(0f, 255f)
     }
 
     // ------------------------------------------------------------------ 内部

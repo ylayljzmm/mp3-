@@ -11,19 +11,17 @@ import android.view.View
 import kotlin.math.min
 
 /**
- * 黑胶盘面：纯黑底盘 + 沟槽光照纹理 + 盘沿描边。
+ * 黑胶盘面：纯黑底盘 + 沟槽纹理 + 盘沿描边。
  *
- * ## 5.10.0 重做
+ * ## 5.10.0 重做，6.1.1 去亮斑
  *
  * 旧实现是「自绘 90 圈 `drawCircle` 描边（alpha 10，几乎不可见）+ 一个偏心
- * `RadialGradient` 高光球（圆心 −0.32R/−0.34R、半径 1.15R）」。两个问题：
- *  ① `groovePaint` 的 `0x0AFFFFFF` 叠在 `0xFF0E0E12` 上，对比度不到 2%，
- *     肉眼看不见 —— 所以盘面读起来是一块黑饼加一张贴纸；
- *  ② 高光球的圆心和半径都偏离盘心，**零径向对称性**，一转就是一个亮球在绕圈。
+ * `RadialGradient` 高光球（圆心 −0.32R/−0.34R、半径 1.15R）」：对比度不到 2%，
+ * 而且高光偏离盘心、零径向对称性，一转就是一个亮球在绕圈。
  *
- * 现在改成「一张程序化生成的沟槽光照纹理」（[VinylSheenBitmap]）+ 盘沿描边。
- * `highlightPaint` / `spotPaint` / 逐圈沟槽全部删除，`onDraw` 只剩一次
- * `drawBitmap` + 两次 `drawCircle`。
+ * 改成「一张程序化生成的沟槽纹理」（[VinylSheenBitmap]）+ 盘沿描边。
+ * 6.1.1 起纹理**径向对称**（无方向性高光），转动时不会有一道亮斑跟着盘转。
+ * `onDraw` 只剩一次 `drawBitmap` + 两次 `drawCircle`。
  *
  * ## 不变量（保留旧设计的所有硬约束）
  *

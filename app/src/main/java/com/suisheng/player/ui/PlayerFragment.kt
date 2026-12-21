@@ -229,7 +229,6 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         binding.scrollLyricView.resetToFollow(immediate = true)
         // 设置页改完开关返回播放页会走这里；避免在每帧 animator 回调里读 SharedPreferences。
         binding.vinylRecord.coverSpinsWithDisc = settings.spinCoverWithDisc
-        binding.vinylRecord.setParticlesEnabled(settings.vinylParticlesEnabled)
         if (PlaybackStateHolder.isPlaying) binding.vinylRecord.resumeSpin()
     }
 

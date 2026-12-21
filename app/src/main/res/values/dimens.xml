@@ -137,7 +137,6 @@
     <dimen name="player_time_width">40dp</dimen>
     <!-- 22dp ≥ 13dp 滑块直径 + 上下各 4dp 余量：滑块不再被父容器裁掉一半 -->
     <dimen name="player_progress_height">22dp</dimen>
-    <dimen name="player_vinyl_hole">6dp</dimen>
     <dimen name="player_topbar_button">60dp</dimen>
     <dimen name="player_topbar_padding">12dp</dimen>
     <dimen name="player_topbar_button_padding">18dp</dimen>

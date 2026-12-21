@@ -37,7 +37,6 @@
     <dimen name="player_time_width">46dp</dimen>
     <!-- 24dp ≥ 13dp 滑块直径 + 上下各 5dp 余量 -->
     <dimen name="player_progress_height">24dp</dimen>
-    <dimen name="player_vinyl_hole">9dp</dimen>
     <dimen name="player_topbar_button">60dp</dimen>
     <dimen name="player_topbar_padding">12dp</dimen>
     <dimen name="player_topbar_button_padding">18dp</dimen>
