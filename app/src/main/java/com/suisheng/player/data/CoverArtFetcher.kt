@@ -55,7 +55,8 @@ class CoverArtFetcher(private val context: Context) {
                 parts.trackId.takeIf { it.isNotBlank() }
             ).distinct()
             for (picId in picCandidates) {
-                val url = onlineMusicApi?.fetchCoverUrl(parts.source, picId) ?: continue
+                // 网易云直连：封面要按歌曲 id 查详情（第三方基址不可用时也能拿到封面）
+                val url = onlineMusicApi?.fetchCoverUrl(parts.source, picId, trackId = parts.trackId) ?: continue
                 downloadToFile(url, cacheFile)?.let { return it }
             }
         }

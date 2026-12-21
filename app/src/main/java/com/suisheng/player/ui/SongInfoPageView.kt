@@ -180,7 +180,7 @@ class SongInfoPageView @JvmOverloads constructor(
         }
         val label = TextView(ctx).apply {
             text = ctx.getString(labelRes)
-            textSize = 13f
+            textSize = 14f
             setTextColor(
                 MaterialColors.getColor(
                     ctx,

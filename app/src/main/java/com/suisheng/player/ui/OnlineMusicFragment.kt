@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -22,9 +23,13 @@ import com.suisheng.player.data.OnlineCurated
 import com.suisheng.player.data.OnlineLibraryStore
 import com.suisheng.player.data.OnlineMusicApi
 import com.suisheng.player.data.SettingsRepository
+import com.suisheng.player.data.auth.PlatformAccounts
+import com.suisheng.player.data.music.MultiSearchResult
+import com.suisheng.player.data.music.MusicSources
 import com.suisheng.player.databinding.FragmentOnlineMusicBinding
 import com.suisheng.player.databinding.ItemChartChipBinding
 import com.suisheng.player.databinding.ItemPlaylistCardBinding
+import com.suisheng.player.databinding.ItemSourceChipBinding
 import com.suisheng.player.model.CuratedChart
 import com.suisheng.player.model.CuratedPlaylist
 import com.suisheng.player.model.LibraryKind
@@ -59,6 +64,17 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
     private var activePlayableSongs: List<Song> = emptyList()
     private var allowFavoritePlaylist = false
 
+    // ---- 6.1 多平台搜索状态 ----
+    /** 最近一次「全平台搜索」的汇总；null 表示当前不在搜索结果视图。 */
+    private var searchResult: MultiSearchResult? = null
+    /** 来源筛选：null = 全部；否则是平台 id。 */
+    private var sourceFilter: String? = null
+    /** 搜索时一并查到的歌单（只在「全部」视图里置顶）。 */
+    private var searchPlaylistRows: List<Song> = emptyList()
+
+    /** 是否在歌手后面挂平台名（仅「全部」搜索结果视图为 true）。 */
+    private var tagPlatforms = false
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentOnlineMusicBinding.inflate(inflater, container, false)
         return binding.root
@@ -67,7 +83,7 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         settings = SettingsRepository(requireContext())
-        api = OnlineMusicApi(settings)
+        api = OnlineMusicApi(settings, PlatformAccounts.get(requireContext()))
         library = OnlineLibraryStore(requireContext())
 
         songAdapter = SongAdapter(
@@ -101,7 +117,8 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
                 if (song.path.startsWith("meta://")) return@SongAdapter
                 library.addFavoriteTrackFromSong(song, api)
                 Toast.makeText(requireContext(), R.string.online_favorited, Toast.LENGTH_SHORT).show()
-            }
+            },
+            subtitleOverride = { song -> subtitleFor(song) }
         )
 
         binding.chartList.layoutManager = LinearLayoutManager(requireContext(), RecyclerView.HORIZONTAL, false)
@@ -156,6 +173,7 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
         binding.discoverScroll.visibility = View.VISIBLE
         binding.playlistDetailContainer.visibility = View.GONE
         binding.emptyText.visibility = View.GONE
+        refreshRecentChips()
     }
 
     private fun showMineLibrary() {
@@ -207,6 +225,7 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
         allowFavorite: Boolean = false
     ) {
         showingDetail = true
+        resetSearchState()
         activePlaylistId = playlistId
         activePlaylistTitle = title
         activePlaylistSummary = summary
@@ -229,6 +248,18 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
         activePlayableSongs = emptyList()
         allowFavoritePlaylist = false
         binding.playlistActionBar.visibility = View.GONE
+        resetSearchState()
+    }
+
+    /** 退出搜索视图（进歌单 / 我的 / 发现）时把多平台筛选与提示清干净。 */
+    private fun resetSearchState() {
+        searchResult = null
+        sourceFilter = null
+        searchPlaylistRows = emptyList()
+        tagPlatforms = false
+        binding.resultSourceScroll.isVisible = false
+        binding.resultNotice.isVisible = false
+        binding.resultSourceChips.removeAllViews()
     }
 
     private fun updatePlaylistActionBar() {
@@ -305,19 +336,23 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
     }
 
     private fun performSearch(keyword: String) {
-        if (keyword.isBlank()) return
+        val query = keyword.trim()
+        if (query.isEmpty()) return
+        settings.rememberOnlineSearch(query)
         setLoading(true)
+        binding.resultNotice.isVisible = false
         lifecycleScope.launch {
-            val songs = withContext(Dispatchers.IO) { api.searchSongs(keyword) }
-            val playlists = withContext(Dispatchers.IO) { api.searchPlaylists(keyword) }
+            val multi = api.searchAll(query)
+            val playlists = withContext(Dispatchers.IO) { api.searchPlaylists(query) }
+            if (_binding == null) return@launch
             setLoading(false)
             showingDetail = true
             clearActivePlaylist()
             binding.discoverScroll.visibility = View.GONE
             binding.playlistDetailContainer.visibility = View.VISIBLE
-            setPageSubtitle(getString(R.string.online_search_result, keyword))
+            setPageSubtitle(getString(R.string.online_search_result, query))
             syncPageHeaderBack()
-            val playlistRows = playlists.take(8).map { summary ->
+            searchPlaylistRows = playlists.take(8).map { summary ->
                 Song(
                     id = summary.id.hashCode().toLong(),
                     title = "🎵 ${summary.name}",
@@ -326,8 +361,97 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
                     lrcPath = summary.coverUrl
                 )
             }
-            currentSongs = playlistRows + songs
-            renderSongList(currentSongs, getString(R.string.online_search_empty))
+            searchResult = multi
+            sourceFilter = null
+            bindSearchResults()
+            refreshRecentChips()
+        }
+    }
+
+    /** 6.1 多平台搜索结果：按当前来源筛选渲染列表 + 筛选 chip + 失败提示。 */
+    private fun bindSearchResults() {
+        val multi = searchResult ?: return
+        val filter = sourceFilter
+        val merged = multi.merged
+        val songs = if (filter == null) searchPlaylistRows + merged else multi.perSource[filter].orEmpty()
+        binding.resultSourceScroll.isVisible = multi.totalCount > 0 && multi.perSource.size > 1
+        rebuildSourceChips(multi, merged.size)
+        tagPlatforms = filter == null
+        currentSongs = songs
+        val emptyMessage = if (multi.allFailed) {
+            getString(R.string.online_source_all_failed)
+        } else {
+            getString(R.string.online_search_empty_result)
+        }
+        renderSongList(songs, emptyMessage)
+        updateResultNotice(multi)
+    }
+
+    private fun rebuildSourceChips(multi: MultiSearchResult, mergedCount: Int) {
+        val parent = binding.resultSourceChips
+        parent.removeAllViews()
+        fun add(label: String, checked: Boolean, onClick: () -> Unit) {
+            val chip = ItemSourceChipBinding.inflate(layoutInflater, parent, false).root
+            chip.text = label
+            chip.isChecked = checked
+            chip.setOnClickListener { onClick() }
+            parent.addView(chip)
+        }
+        add(getString(R.string.online_source_all, mergedCount), sourceFilter == null) {
+            sourceFilter = null
+            bindSearchResults()
+        }
+        for (id in multi.perSource.keys) {
+            val count = multi.perSource[id].orEmpty().size
+            val label = MusicSources.spec(id)?.let { getString(it.labelRes) } ?: getString(R.string.music_source_unknown)
+            add(getString(R.string.online_source_chip, label, count), sourceFilter == id) {
+                sourceFilter = id
+                bindSearchResults()
+            }
+        }
+    }
+
+    private fun updateResultNotice(multi: MultiSearchResult) {
+        if (multi.failedSources.isEmpty() || multi.totalCount == 0) {
+            binding.resultNotice.isVisible = false
+            return
+        }
+        val names = multi.failedSources.mapNotNull { id ->
+            MusicSources.spec(id)?.let { getString(it.labelRes) }
+        }
+        if (names.isEmpty()) {
+            binding.resultNotice.isVisible = false
+            return
+        }
+        binding.resultNotice.text = getString(R.string.online_source_failed_note, names.joinToString("、"))
+        binding.resultNotice.isVisible = true
+    }
+
+    /** 搜索结果的副标题：全部视图里给在线歌曲挂上「歌手 · 平台」。 */
+    private fun subtitleFor(song: Song): String? {
+        if (!tagPlatforms) return null
+        val parts = MediaPath.parseOnline(song.path) ?: return null
+        val label = MusicSources.spec(parts.source)?.let { getString(it.labelRes) } ?: return null
+        return getString(R.string.online_platform_tag, song.artist, label)
+    }
+
+    /** 「最近搜过」chips：只在发现页显示；点一下直接填回搜索框并重搜。 */
+    private fun refreshRecentChips() {
+        val views = _binding ?: return
+        val recent = settings.recentOnlineSearches
+        views.recentChips.removeAllViews()
+        views.recentSection.isVisible = recent.isNotEmpty()
+        for (keyword in recent) {
+            val chip = ItemSourceChipBinding.inflate(layoutInflater, views.recentChips, false).root
+            chip.isCheckable = false
+            chip.isChecked = false
+            chip.text = keyword
+            chip.setOnClickListener {
+                views.searchInput.setText(keyword)
+                views.searchInput.setSelection(keyword.length)
+                performSearch(keyword)
+            }
+            views.recentChips.addView(chip)
         }
     }
 

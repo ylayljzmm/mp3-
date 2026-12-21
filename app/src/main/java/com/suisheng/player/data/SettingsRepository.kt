@@ -252,6 +252,47 @@ class SettingsRepository(context: Context) {
         get() = prefs.getInt(KEY_ONLINE_QUALITY, 320)
         set(value) = prefs.edit { putInt(KEY_ONLINE_QUALITY, value) }
 
+    // ---------- 6.1：在线页「最近搜过」与账号失效提示 ----------
+
+    /** 在线页最近搜索（新的在前，最多 [MAX_RECENT_SEARCHES] 条，去重忽略大小写）。 */
+    var recentOnlineSearches: List<String>
+        get() = runCatching {
+            val array = org.json.JSONArray(prefs.getString(KEY_RECENT_SEARCHES, "[]") ?: "[]")
+            (0 until array.length()).mapNotNull { index ->
+                array.optString(index).trim().takeIf { it.isNotEmpty() }
+            }
+        }.getOrDefault(emptyList())
+        set(value) = prefs.edit {
+            putString(KEY_RECENT_SEARCHES, org.json.JSONArray(value).toString())
+        }
+
+    fun rememberOnlineSearch(keyword: String) {
+        val key = keyword.trim()
+        if (key.isEmpty()) return
+        val next = ArrayList<String>(MAX_RECENT_SEARCHES)
+        next.add(key)
+        for (item in recentOnlineSearches) {
+            if (next.size >= MAX_RECENT_SEARCHES) break
+            if (item.equals(key, ignoreCase = true)) continue
+            next.add(item)
+        }
+        recentOnlineSearches = next
+    }
+
+    /** 某个平台的「登录已失效」提示是否已经提示过一次（重新登录后清除）。 */
+    fun wasAccountExpiryNoticeShown(platform: String): Boolean =
+        prefs.getBoolean(accountExpiryNoticeKey(platform), false)
+
+    fun markAccountExpiryNoticeShown(platform: String) {
+        prefs.edit { putBoolean(accountExpiryNoticeKey(platform), true) }
+    }
+
+    fun clearAccountExpiryNotice(platform: String) {
+        prefs.edit { remove(accountExpiryNoticeKey(platform)) }
+    }
+
+    private fun accountExpiryNoticeKey(platform: String) = "account_expiry_noticed_$platform"
+
     var radioBrowserApiUrl: String
         get() = prefs.getString(KEY_RADIO_API, DEFAULT_RADIO_API) ?: DEFAULT_RADIO_API
         set(value) = prefs.edit { putString(KEY_RADIO_API, value.trim()) }
@@ -609,6 +650,10 @@ class SettingsRepository(context: Context) {
         const val KEY_ONLINE_API = "online_music_api"
         const val KEY_ONLINE_API_BACKUP = "online_music_api_backup"
         const val KEY_ONLINE_QUALITY = "online_music_quality"
+        /** 在线页最近搜过的关键词（JSON 数组字符串），见 [recentOnlineSearches]。 */
+        const val KEY_RECENT_SEARCHES = "online_recent_searches"
+        /** 「最近搜过」最多保留几条。 */
+        const val MAX_RECENT_SEARCHES = 6
         const val KEY_RADIO_API = "radio_browser_api"
         const val KEY_PODCAST_RSS = "podcast_rss_urls"
 

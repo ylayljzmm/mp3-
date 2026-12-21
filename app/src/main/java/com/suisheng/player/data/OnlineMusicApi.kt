@@ -1,32 +1,243 @@
 package com.suisheng.player.data
 
+import com.suisheng.player.data.auth.PlatformAccounts
+import com.suisheng.player.data.music.KuwoSource
+import com.suisheng.player.data.music.MultiSearchResult
+import com.suisheng.player.data.music.MusicSources
+import com.suisheng.player.data.music.NeteaseSource
+import com.suisheng.player.data.music.Net
+import com.suisheng.player.data.music.SourceSearchResult
+import com.suisheng.player.data.music.SourceUrlResult
 import com.suisheng.player.model.OnlinePlaylistSummary
 import com.suisheng.player.model.OnlineTrackRef
 import com.suisheng.player.model.PlaylistLoadResult
 import com.suisheng.player.model.Song
 import com.suisheng.player.util.MediaPath
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-class OnlineMusicApi(private val settings: SettingsRepository) {
+/**
+ * 在线音乐的统一入口（6.1 起按音源注册表分发）。
+ *
+ * ## 三条路
+ *
+ * - **网易云**：直连（[NeteaseSource]），登录后带 Cookie；离线不再依赖第三方接口基址；
+ * - **酷我**：直连（[KuwoSource]），免登录；
+ * - **QQ 音乐 / 酷狗 / 咪咕**：走用户配置的接口基址（`types=search&source=` 这一套），
+ *   基址不可达时该源记为「失败」，其它源不受影响（失败隔离）。
+ *
+ * ## 自动换源
+ *
+ * [resolvePlayUrlForSong]：先按歌曲自带平台取地址；取不到（无版权 / 需会员 / 接口挂了）
+ * 就去其它平台搜同一首（标题、歌手、时长按 [com.suisheng.player.data.SongMatchPolicy] 严格核对），
+ * 找到能播的就放那一版，并在返回值里标明「换过源」，由播放服务提示用户。
+ */
+class OnlineMusicApi(
+    private val settings: SettingsRepository,
+    private val accounts: PlatformAccounts? = null,
+) {
 
     data class PlayUrlResult(val url: String, val bitrate: Int)
 
-    fun searchSongs(keyword: String, page: Int = 1, count: Int = 30): List<Song> {
-        if (keyword.isBlank()) return emptyList()
-        val encoded = URLEncoder.encode(keyword, Charsets.UTF_8.name())
-        val body = httpGet(buildUrl("types=search&source=netease&name=$encoded&count=$count&pages=$page"))
-            ?: return emptyList()
-        return parseSearchArray(body)
+    /**
+     * 播放地址解析结果（带换源 / 登录失效信息）。
+     *
+     * [switchedFrom] 非空 = 原平台放不了，已换到 [usedSource] 播放；
+     * [accountExpired] 非空 = 解析途中发现该平台登录已失效（已写回 [PlatformAccounts]）。
+     */
+    data class ResolvedOnlineUrl(
+        val url: String,
+        val bitrate: Int,
+        val usedSource: String,
+        val switchedFrom: String? = null,
+        val accountExpired: String? = null,
+    )
+
+    /**
+     * [resolvePlayUrlForSong] 的完整结果：即使一首歌最终放不了（[resolved] 为 null），
+     * [accountExpired] 也可能有值 —— 调用方要据此提示「登录已失效」，别把提示吞掉。
+     */
+    data class OnlineResolveOutcome(
+        val resolved: ResolvedOnlineUrl? = null,
+        val accountExpired: String? = null,
+    )
+
+    // ------------------------------------------------------------------ 搜索
+
+    /** 兼容旧调用：单源（默认网易云）搜索，失败返回空表。 */
+    fun searchSongs(keyword: String, page: Int = 1, count: Int = 30, source: String = MusicSources.NETEASE): List<Song> =
+        (searchSource(keyword, page, count, source) as? SourceSearchResult.Ok)?.songs.orEmpty()
+
+    fun searchSource(
+        keyword: String,
+        page: Int = 1,
+        count: Int = 30,
+        source: String = MusicSources.NETEASE,
+    ): SourceSearchResult {
+        if (keyword.isBlank()) return SourceSearchResult.Ok(emptyList())
+        return when (source) {
+            MusicSources.NETEASE ->
+                NeteaseSource.search(keyword, page, count, cookie(NeteaseSource.ID))
+            MusicSources.KUWO -> KuwoSource.search(keyword, page, count)
+            else -> searchViaApiBase(keyword, page, count, source)
+        }
+    }
+
+    /**
+     * 全平台搜索（并发）：各源独立成败，返回按平台分桶的结果与失败列表。
+     */
+    suspend fun searchAll(keyword: String, count: Int = 20): MultiSearchResult = coroutineScope {
+        if (keyword.isBlank()) return@coroutineScope MultiSearchResult(keyword, emptyMap(), emptyList())
+        val results = MusicSources.all().map { spec ->
+            async(Dispatchers.IO) {
+                spec.id to runCatching { searchSource(keyword, 1, count, spec.id) }
+                    .getOrDefault(SourceSearchResult.Failed)
+            }
+        }.awaitAll()
+        val perSource = LinkedHashMap<String, List<Song>>()
+        val failed = ArrayList<String>()
+        for ((id, result) in results) {
+            when (result) {
+                is SourceSearchResult.Ok -> perSource[id] = result.songs
+                SourceSearchResult.Failed -> failed.add(id)
+            }
+        }
+        MultiSearchResult(keyword, perSource, failed)
     }
 
     fun searchPlaylists(keyword: String, page: Int = 1, count: Int = 20): List<OnlinePlaylistSummary> {
         if (keyword.isBlank()) return emptyList()
         return searchPlaylistsViaCloudSearch(keyword, page, count)
     }
+
+    // ------------------------------------------------------------------ 地址解析
+
+    /** 兼容旧调用：单源解析，失败返回 null。 */
+    fun resolvePlayUrl(song: Song): PlayUrlResult? {
+        val parts = MediaPath.parseOnline(song.path) ?: return null
+        return resolvePlayUrl(parts.source, parts.trackId)
+    }
+
+    fun resolvePlayUrl(source: String, trackId: String): PlayUrlResult? {
+        val result = resolveFromSource(source, trackId)
+        return if (result is SourceUrlResult.Ok) PlayUrlResult(result.url, result.bitrate) else null
+    }
+
+    /**
+     * 播放服务用的解析入口：原平台放不了就自动换源；登录失效在这里标记。
+     *
+     * @return [OnlineResolveOutcome.resolved] 为 null 表示所有能试的平台都放不了
+     */
+    suspend fun resolvePlayUrlForSong(song: Song): OnlineResolveOutcome = withContext(Dispatchers.IO) {
+        val parts = MediaPath.parseOnline(song.path) ?: return@withContext OnlineResolveOutcome()
+        val primary = resolveFromSource(parts.source, parts.trackId)
+        if (primary is SourceUrlResult.Ok) {
+            return@withContext OnlineResolveOutcome(
+                resolved = ResolvedOnlineUrl(primary.url, primary.bitrate, parts.source)
+            )
+        }
+        // 原平台失败：若它是已登录的网易云，顺手确认登录态（只在这一条失败路径上多一次请求）
+        var expired: String? = null
+        if (parts.source == MusicSources.NETEASE) {
+            val ck = cookie(MusicSources.NETEASE)
+            if (ck != null && NeteaseSource.fetchAccount(ck) == null) {
+                accounts?.markExpired(MusicSources.NETEASE)
+                expired = MusicSources.NETEASE
+            }
+        }
+        val fallback = findByFallback(song, parts.source)
+        if (fallback != null) {
+            OnlineResolveOutcome(
+                resolved = ResolvedOnlineUrl(
+                    url = fallback.url,
+                    bitrate = fallback.bitrate,
+                    usedSource = fallback.source,
+                    switchedFrom = parts.source,
+                    accountExpired = expired,
+                ),
+                accountExpired = expired,
+            )
+        } else {
+            OnlineResolveOutcome(resolved = null, accountExpired = expired)
+        }
+    }
+
+    private fun resolveFromSource(source: String, trackId: String): SourceUrlResult = when (source) {
+        MusicSources.NETEASE ->
+            NeteaseSource.resolveUrl(trackId, settings.onlineMusicQuality, cookie(NeteaseSource.ID))
+        MusicSources.KUWO -> KuwoSource.resolveUrl(trackId)
+        else -> resolveViaApiBase(source, trackId)
+    }
+
+    private data class FallbackHit(val source: String, val url: String, val bitrate: Int)
+
+    /** 去其它平台找同一首歌；要求歌名、歌手对得上且不是原曲没有的变体版本。 */
+    private fun findByFallback(song: Song, excludeSource: String): FallbackHit? {
+        val query = listOf(song.title, song.artist)
+            .filter { it.isNotBlank() && it != "未知歌手" }
+            .joinToString(" ")
+        if (query.isBlank()) return null
+        val queryMeta = MatchQuery(song.title, song.artist, song.durationMs)
+        for (spec in MusicSources.all()) {
+            if (spec.id == excludeSource) continue
+            val candidates = (searchSource(query, 1, 6, spec.id) as? SourceSearchResult.Ok)?.songs ?: continue
+            val best = candidates
+                .map { s -> s to MatchMeta(s.title, s.artist, (s.durationMs / 1000L).toInt()) }
+                .sortedByDescending { (_, meta) -> SongMatchPolicy.score(queryMeta, meta) }
+                .firstOrNull { (_, meta) -> acceptableFallback(queryMeta, meta) }
+                ?: continue
+            val trackId = MediaPath.parseOnline(best.first.path)?.trackId ?: continue
+            val resolved = resolveFromSource(spec.id, trackId)
+            if (resolved is SourceUrlResult.Ok) return FallbackHit(spec.id, resolved.url, resolved.bitrate)
+        }
+        return null
+    }
+
+    private fun acceptableFallback(query: MatchQuery, candidate: MatchMeta): Boolean {
+        if (!SongMatchPolicy.titleMatches(query.title, candidate.title)) return false
+        if (SongMatchPolicy.similarity(query.title, candidate.title) < SongMatchPolicy.TITLE_STRONG) return false
+        if (SongMatchPolicy.isUsefulArtist(query.artist) &&
+            SongMatchPolicy.similarity(query.artist, candidate.artist) < SongMatchPolicy.ARTIST_STRONG
+        ) return false
+        if (SongMatchPolicy.hasUnexpectedVariantMarker(candidate.title, query.title)) return false
+        // 双方都有时长时要求接近（换源不放错版本）；任一方没有时长时放宽，靠标题 + 歌手把关
+        if (query.durationMs > 0L && candidate.durationSec > 0) {
+            val diff = kotlin.math.abs(query.durationMs / 1000L - candidate.durationSec.toLong())
+            if (diff > FALLBACK_DURATION_MAX_DIFF_SEC) return false
+        }
+        return true
+    }
+
+    // ------------------------------------------------------------------ 封面 / 歌词
+
+    fun fetchCoverUrl(source: String, picId: String, size: Int = 500, trackId: String? = null): String? {
+        if (picId.startsWith("http://") || picId.startsWith("https://")) return picId
+        if (source == MusicSources.NETEASE && !trackId.isNullOrBlank()) {
+            return NeteaseSource.fetchCoverUrl(trackId)
+        }
+        val body = httpGet(buildUrl("types=pic&source=$source&id=$picId&size=$size")) ?: return null
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        return json.optString("url").takeIf { it.startsWith("http") }
+    }
+
+    fun fetchLyric(source: String, lyricId: String): String? {
+        if (source == MusicSources.NETEASE) {
+            return NeteaseSource.fetchLyric(lyricId, cookie(NeteaseSource.ID))
+        }
+        val body = httpGet(buildUrl("types=lyric&source=$source&id=$lyricId")) ?: return null
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        return json.optString("lyric").takeIf { it.isNotBlank() }
+    }
+
+    // ------------------------------------------------------------------ 歌单
 
     fun loadPlaylist(playlistId: String, displayTitle: String? = null): PlaylistLoadResult {
         val id = extractPlaylistId(playlistId)
@@ -47,36 +258,8 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
         return PlaylistLoadResult(summary, emptyList(), error)
     }
 
-    fun resolvePlayUrl(song: Song): PlayUrlResult? {
-        val parts = MediaPath.parseOnline(song.path) ?: return null
-        return resolvePlayUrl(parts.source, parts.trackId)
-    }
-
-    fun resolvePlayUrl(source: String, trackId: String): PlayUrlResult? {
-        val br = settings.onlineMusicQuality
-        val body = httpGet(buildUrl("types=url&source=$source&id=$trackId&br=$br")) ?: return null
-        val json = runCatching { JSONObject(body) }.getOrNull()
-        if (json != null) {
-            val url = json.optString("url").takeIf { it.isNotBlank() && it.startsWith("http") }
-            if (url != null) return PlayUrlResult(url, json.optInt("br", br))
-        }
-        return null
-    }
-
-    fun fetchLyric(source: String, lyricId: String): String? {
-        val body = httpGet(buildUrl("types=lyric&source=$source&id=$lyricId")) ?: return null
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        return json.optString("lyric").takeIf { it.isNotBlank() }
-    }
-
-    fun fetchCoverUrl(source: String, picId: String, size: Int = 500): String? {
-        val body = httpGet(buildUrl("types=pic&source=$source&id=$picId&size=$size")) ?: return null
-        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        return json.optString("url").takeIf { it.startsWith("http") }
-    }
-
     fun matchTrackOnApi(ref: OnlineTrackRef): OnlineTrackRef? {
-        val results = searchSongs("${ref.title} ${ref.artist}", count = 8)
+        val results = searchSongs("${ref.title} ${ref.artist}", count = 8, source = ref.source)
         val best = results.firstOrNull { song ->
             normalize(song.title) == normalize(ref.title) &&
                 normalize(song.artist).contains(normalize(ref.artist.split("/").first()).take(2))
@@ -103,6 +286,28 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
             durationMs = song.durationMs
         )
     }
+
+    // ------------------------------------------------------------------ 接口基址适配器（QQ / 酷狗 / 咪咕）
+
+    private fun searchViaApiBase(keyword: String, page: Int, count: Int, source: String): SourceSearchResult {
+        val encoded = URLEncoder.encode(keyword, Charsets.UTF_8.name())
+        val body = httpGet(buildUrl("types=search&source=$source&name=$encoded&count=$count&pages=$page"))
+            ?: return SourceSearchResult.Failed
+        val songs = parseSearchArray(body, source) ?: return SourceSearchResult.Failed
+        return SourceSearchResult.Ok(songs)
+    }
+
+    private fun resolveViaApiBase(source: String, trackId: String): SourceUrlResult {
+        val br = settings.onlineMusicQuality
+        val body = httpGet(buildUrl("types=url&source=$source&id=$trackId&br=$br"))
+            ?: return SourceUrlResult.Failed
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return SourceUrlResult.Failed
+        val url = json.optString("url").takeIf { it.isNotBlank() && it.startsWith("http") }
+            ?: return SourceUrlResult.Unplayable
+        return SourceUrlResult.Ok(url, json.optInt("br", br))
+    }
+
+    // ------------------------------------------------------------------ 旧在线歌单 / 搜索实现（保留）
 
     private fun loadPlaylistFromGdStudio(id: String): PlaylistLoadResult {
         val body = httpGet(
@@ -137,11 +342,8 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
 
     private fun loadPlaylistFromNeteaseDetail(id: String): PlaylistLoadResult {
         val url = "https://music.163.com/api/v6/playlist/detail?id=$id"
-        val body = httpGet(
-            url,
-            mapOf("Referer" to "https://music.163.com/"),
-            longTimeout = true
-        ) ?: return PlaylistLoadResult(null, emptyList(), null)
+        val body = httpGet(url, neteaseHeaders(), longTimeout = true)
+            ?: return PlaylistLoadResult(null, emptyList(), null)
         val json = runCatching { JSONObject(body) }.getOrNull()
             ?: return PlaylistLoadResult(null, emptyList(), null)
         if (json.optInt("code") != 200) {
@@ -173,11 +375,7 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
 
     private fun loadPlaylistTrackIds(id: String): List<String> {
         val url = "https://music.163.com/api/v6/playlist/detail?id=$id"
-        val body = httpGet(
-            url,
-            mapOf("Referer" to "https://music.163.com/"),
-            longTimeout = true
-        ) ?: return emptyList()
+        val body = httpGet(url, neteaseHeaders(), longTimeout = true) ?: return emptyList()
         val playlist = runCatching { JSONObject(body) }.getOrNull()?.optJSONObject("playlist")
             ?: return emptyList()
         return extractTrackIds(playlist)
@@ -192,7 +390,7 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
                 Charsets.UTF_8.name()
             )
             val url = "https://music.163.com/api/song/detail/?ids=$encodedIds"
-            val body = httpGet(url, mapOf("Referer" to "https://music.163.com/")) ?: return@forEach
+            val body = httpGet(url, neteaseHeaders()) ?: return@forEach
             val songs = runCatching { JSONObject(body) }.getOrNull()
                 ?.optJSONArray("songs")
                 ?.let { parsePlaylistTrackArray(it) }
@@ -242,7 +440,7 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
         val encoded = URLEncoder.encode(keyword, Charsets.UTF_8.name())
         val offset = (page - 1).coerceAtLeast(0) * count
         val url = "https://music.163.com/api/cloudsearch/pc?s=$encoded&type=1000&offset=$offset&limit=$count"
-        val body = httpGet(url, mapOf("Referer" to "https://music.163.com/")) ?: return emptyList()
+        val body = httpGet(url, neteaseHeaders()) ?: return emptyList()
         val json = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
         if (json.optInt("code") != 200) return emptyList()
 
@@ -290,8 +488,9 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
         return if (base.endsWith(".php")) "$base?$query" else "$base$separator$query"
     }
 
-    private fun parseSearchArray(body: String): List<Song> {
-        val array = runCatching { JSONArray(body) }.getOrNull() ?: return emptyList()
+    /** 解析接口基址搜索返回的数组；`body` 不是数组时返回 null（记「失败」而不是「零条」）。 */
+    private fun parseSearchArray(body: String, fallbackSource: String): List<Song>? {
+        val array = runCatching { JSONArray(body) }.getOrNull() ?: return null
         return buildList {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
@@ -300,7 +499,7 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
                 }.orEmpty()
                 add(
                     MediaPath.songFromOnlineSearch(
-                        source = item.optString("source", "netease"),
+                        source = item.optString("source").ifBlank { fallbackSource },
                         trackId = item.optString("id"),
                         title = item.optString("name"),
                         artist = artists.ifBlank { "未知歌手" },
@@ -395,6 +594,13 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
         return null
     }
 
+    private fun cookie(platform: String): String? = accounts?.cookie(platform)
+
+    private fun neteaseHeaders(): Map<String, String> = buildMap {
+        put("Referer", "https://music.163.com/")
+        cookie(MusicSources.NETEASE)?.let { put("Cookie", it) }
+    }
+
     private fun httpGet(
         url: String,
         headers: Map<String, String> = emptyMap(),
@@ -426,7 +632,7 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
             connectTimeout = if (longTimeout) 15_000 else 10_000
             readTimeout = if (longTimeout) 45_000 else 12_000
             requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("User-Agent", Net.UA)
             setRequestProperty("Accept", "application/json, text/plain, */*")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
@@ -441,7 +647,6 @@ class OnlineMusicApi(private val settings: SettingsRepository) {
     }
 
     companion object {
-        private const val USER_AGENT =
-            "MP3Player/4.0 (Android; Car) Mozilla/5.0 Mobile Safari/537.36"
+        private const val FALLBACK_DURATION_MAX_DIFF_SEC = 8L
     }
 }

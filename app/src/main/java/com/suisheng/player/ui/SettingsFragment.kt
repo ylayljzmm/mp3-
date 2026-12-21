@@ -321,18 +321,54 @@ class SettingsFragment : Fragment() {
     }
 
     private fun setupOnlineSettings() {
+        val context = requireContext()
         val container = binding.onlineSettingsContainer
         container.removeAllViews()
-        val title = TextView(requireContext()).apply {
+        val title = TextView(context).apply {
             text = getString(R.string.settings_online)
-            setTextColor(MaterialColors.getColor(requireContext(), com.google.android.material.R.attr.colorOnSurface, android.graphics.Color.BLACK))
+            setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, android.graphics.Color.BLACK))
             textSize = 18f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         container.addView(title)
 
+        fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+        // 6.1 平台账号入口：车机上要一眼看到、点得到（48dp 高）
+        val accounts = com.suisheng.player.data.auth.PlatformAccounts.get(context)
+        val loggedIn = accounts.accounts().count { !it.expired }
+        val accountSummary = if (loggedIn > 0) {
+            context.getString(R.string.platform_accounts_entry_summary_some, loggedIn)
+        } else {
+            context.getString(R.string.platform_accounts_entry_summary_none)
+        }
+        val accountEntry = com.google.android.material.button.MaterialButton(
+            context,
+            null,
+            com.google.android.material.R.attr.materialButtonOutlinedStyle,
+        ).apply {
+            text = context.getString(R.string.platform_accounts_title) + " · " + accountSummary
+            isAllCaps = false
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48),
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                PlatformAccountsPanel.show(context) {
+                    _binding?.let { setupOnlineSettings() }
+                }
+            }
+        }
+        container.addView(accountEntry)
+
+        // 6.1（U-09）：接口地址默认折叠，避免车机上误改；展开后先给一句提醒
+        val apiFields = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
         fun addField(hint: String, value: String, onSave: (String) -> Unit): TextInputEditText {
-            val inputLayout = TextInputLayout(requireContext()).apply {
+            val inputLayout = TextInputLayout(context).apply {
                 this.hint = hint
                 boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
                 layoutParams = LinearLayout.LayoutParams(
@@ -340,17 +376,27 @@ class SettingsFragment : Fragment() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = 12 }
             }
-            val edit = TextInputEditText(requireContext()).apply {
+            val edit = TextInputEditText(context).apply {
                 setText(value)
-                setTextColor(MaterialColors.getColor(requireContext(), com.google.android.material.R.attr.colorOnSurface, android.graphics.Color.BLACK))
+                setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, android.graphics.Color.BLACK))
                 setOnFocusChangeListener { _, hasFocus ->
                     if (!hasFocus) onSave(text?.toString().orEmpty())
                 }
             }
             inputLayout.addView(edit)
-            container.addView(inputLayout)
+            apiFields.addView(inputLayout)
             return edit
         }
+        val apiWarning = TextView(context).apply {
+            text = getString(R.string.online_api_advanced_warning)
+            textSize = 12f
+            setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, android.graphics.Color.GRAY))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+        }
+        apiFields.addView(apiWarning)
 
         addField(getString(R.string.online_api_primary), settings.onlineMusicApiUrl) {
             settings.onlineMusicApiUrl = it
@@ -365,7 +411,30 @@ class SettingsFragment : Fragment() {
             settings.podcastRssText = it
         }
 
-        val skipVip = SwitchMaterial(requireContext()).apply {
+        val apiToggle = com.google.android.material.button.MaterialButton(
+            context,
+            null,
+            com.google.android.material.R.attr.materialButtonOutlinedStyle,
+        ).apply {
+            text = context.getString(R.string.online_api_advanced_show)
+            isAllCaps = false
+            minHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48),
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                val show = apiFields.visibility != View.VISIBLE
+                apiFields.visibility = if (show) View.VISIBLE else View.GONE
+                text = context.getString(
+                    if (show) R.string.online_api_advanced_hide else R.string.online_api_advanced_show
+                )
+            }
+        }
+        container.addView(apiToggle)
+        container.addView(apiFields)
+
+        val skipVip = SwitchMaterial(context).apply {
             text = getString(R.string.skip_vip_songs)
             isChecked = settings.skipUnplayableVip
             setOnCheckedChangeListener { _, checked -> settings.skipUnplayableVip = checked }
@@ -376,7 +445,7 @@ class SettingsFragment : Fragment() {
         }
         container.addView(skipVip)
 
-        val podcastDesc = SwitchMaterial(requireContext()).apply {
+        val podcastDesc = SwitchMaterial(context).apply {
             text = getString(R.string.podcast_show_desc)
             isChecked = settings.podcastShowDescription
             setOnCheckedChangeListener { _, checked -> settings.podcastShowDescription = checked }

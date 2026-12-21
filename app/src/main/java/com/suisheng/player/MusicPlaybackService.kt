@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -39,6 +40,8 @@ import com.suisheng.player.data.RssFeedRepository
 import com.suisheng.player.data.SettingsRepository
 import com.suisheng.player.data.SongMatchPolicy
 import com.suisheng.player.data.SongMetadataLoader
+import com.suisheng.player.data.auth.PlatformAccounts
+import com.suisheng.player.data.music.MusicSources
 import com.suisheng.player.lrc.LrcParser
 import com.suisheng.player.lrc.LyricDocument
 import com.suisheng.player.model.CoverReloadOutcome
@@ -124,11 +127,11 @@ class MusicPlaybackService : MediaSessionService() {
             cacheDir,
             settings,
             coverFetcher = com.suisheng.player.data.CoverArtFetcher(this),
-            onlineMusicApi = OnlineMusicApi(settings),
+            onlineMusicApi = OnlineMusicApi(settings, PlatformAccounts.get(applicationContext)),
             rssFeedRepository = RssFeedRepository(applicationContext, settings)
         )
     }
-    private val onlineMusicApi by lazy { OnlineMusicApi(settings) }
+    private val onlineMusicApi by lazy { OnlineMusicApi(settings, PlatformAccounts.get(applicationContext)) }
     private val rssRepository by lazy { RssFeedRepository(this, settings) }
     private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -673,13 +676,49 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     private suspend fun resolveStreamUrl(song: Song): String? {
-        MediaPath.parseOnline(song.path)?.let { parts ->
-            return onlineMusicApi.resolvePlayUrl(parts.source, parts.trackId)?.url
+        if (MediaPath.isOnline(song.path)) {
+            // 6.1：原平台放不了会自动换源；登录失效 / 换了源都在这里提示一句
+            val outcome = onlineMusicApi.resolvePlayUrlForSong(song)
+            buildOnlineNotice(outcome)?.let { notice ->
+                handler.post {
+                    runCatching { Toast.makeText(applicationContext, notice, Toast.LENGTH_LONG).show() }
+                }
+            }
+            return outcome.resolved?.url
         }
         MediaPath.parseRadioStreamUrl(song.path)?.let { return it }
         MediaPath.parsePodcastStreamUrl(song.path)?.let { return it }
         if (song.path.startsWith("http")) return song.path
         return null
+    }
+
+    /**
+     * 把在线解析结果翻成给用户看的话：换源成功 / 登录失效。
+     *
+     * 登录失效只提示一次（重新登录时清除标记），不反复弹；
+     * 平台名一律取注册表的本地化标签，不硬编码。
+     */
+    private fun buildOnlineNotice(outcome: OnlineMusicApi.OnlineResolveOutcome): String? {
+        val messages = ArrayList<String>(2)
+        val resolved = outcome.resolved
+        val switchedFrom = resolved?.switchedFrom
+        if (switchedFrom != null && resolved != null &&
+            MusicSources.isKnown(switchedFrom) && MusicSources.isKnown(resolved.usedSource)
+        ) {
+            messages.add(
+                getString(
+                    R.string.source_switch_notice,
+                    getString(MusicSources.labelRes(switchedFrom)),
+                    getString(MusicSources.labelRes(resolved.usedSource)),
+                )
+            )
+        }
+        val expired = outcome.accountExpired
+        if (expired != null && MusicSources.isKnown(expired) && !settings.wasAccountExpiryNoticeShown(expired)) {
+            settings.markAccountExpiryNoticeShown(expired)
+            messages.add(getString(R.string.account_expired_notice, getString(MusicSources.labelRes(expired))))
+        }
+        return messages.joinToString("\n").takeIf { it.isNotBlank() }
     }
 
     private fun handleUnplayableSong(index: Int) {

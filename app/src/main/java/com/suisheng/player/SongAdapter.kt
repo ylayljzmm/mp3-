@@ -13,7 +13,12 @@ import com.google.android.material.color.MaterialColors
 class SongAdapter(
     private val onClick: (Song, Int) -> Unit,
     private val onLongClick: ((Song, Int) -> Unit)? = null,
-    private val onSelectionToggle: ((Song) -> Unit)? = null
+    private val onSelectionToggle: ((Song) -> Unit)? = null,
+    /**
+     * 副标题（歌手）替换：6.1 在线页「全部」搜索结果要在歌手后面挂平台名。
+     * 返回 null 时照旧显示 `song.artist`，其它页面零影响。
+     */
+    private val subtitleOverride: ((Song) -> String?)? = null,
 ) : ListAdapter<Song, SongAdapter.SongViewHolder>(DIFF) {
 
     /** 多选态：默认 false，收藏页 / 在线页不受影响。 */
@@ -69,7 +74,7 @@ class SongAdapter(
 
         fun bind(song: Song, position: Int) {
             binding.songTitle.text = song.title
-            binding.songArtist.text = song.artist
+            binding.songArtist.text = subtitleOverride?.invoke(song) ?: song.artist
             binding.songDuration.text = TimeFormat.mmss(song.durationMs)
             binding.lrcBadge.visibility = if (song.lrcPath != null) android.view.View.VISIBLE else android.view.View.GONE
             bindPlayingState(song)

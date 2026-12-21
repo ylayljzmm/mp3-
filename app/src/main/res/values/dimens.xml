@@ -183,5 +183,5 @@
     <!-- 页码点一行的高度 / 单个点直径 / 点间距 -->
     <!-- 歌曲信息页：头部封面边长；每行的最小高度（≥ 40dp，车机上单手也点得准） -->
     <dimen name="song_info_cover_size">96dp</dimen>
-    <dimen name="song_info_row_min_height">40dp</dimen>
+    <dimen name="song_info_row_min_height">44dp</dimen>
 </resources>

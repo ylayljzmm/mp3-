@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 在线页来源筛选项（6.1）：高度与「发现/我的」一致，车机上点得中。 -->
+<com.google.android.material.chip.Chip xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    style="@style/Widget.MaterialComponents.Chip.Choice"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_marginEnd="8dp"
+    android:checkable="true"
+    android:minHeight="48dp"
+    app:chipEndPadding="14dp"
+    app:chipMinHeight="48dp"
+    app:chipStartPadding="14dp"
+    app:chipStrokeColor="?attr/colorOutline"
+    app:chipStrokeWidth="1dp" />

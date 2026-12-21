@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 6.1：多平台在线内容 + 平台账号 / 扫码登录 文案。 -->
+<resources>
+    <!-- 平台名（其余平台复用歌词渠道的本地化名，不重复定义） -->
+    <string name="music_source_kuwo">酷我音乐</string>
+    <string name="music_source_unknown">在线音乐</string>
+
+    <!-- 在线页：最近搜索与多平台筛选 -->
+    <string name="online_recent_title">最近搜过</string>
+    <string name="online_source_all">全部 %1$d</string>
+    <string name="online_source_chip">%1$s %2$d</string>
+    <string name="online_source_failed_note">%1$s 暂时连不上（接口服务未响应），已显示其它平台的结果</string>
+    <string name="online_source_all_failed">所有平台都暂时连不上，请检查网络，或到设置里检查接口地址</string>
+    <string name="online_platform_tag">%1$s · %2$s</string>
+    <string name="online_search_empty_result">没找到相关内容，换个关键词试试</string>
+    <string name="online_searching">正在搜索全部平台…</string>
+    <string name="online_api_advanced_show">接口地址设置（高级）</string>
+    <string name="online_api_advanced_hide">收起接口地址设置</string>
+    <string name="online_api_advanced_warning">改错会导致在线内容不可用；一般不用动这里。</string>
+
+    <!-- 平台账号面板 -->
+    <string name="platform_accounts_title">平台账号</string>
+    <string name="platform_accounts_entry_summary_none">管理各平台的登录 · 未登录</string>
+    <string name="platform_accounts_entry_summary_some">已登录 %1$d 个平台</string>
+    <string name="platform_accounts_hint">登录后，账号有权限的曲目（含会员曲目）可以直接播放；登录信息只保存在本机并加密，不会上传。</string>
+    <string name="platform_accounts_logged_in">已登录：%1$s</string>
+    <string name="platform_accounts_logged_in_cap">已登录：%1$s · 可播放会员曲目、可看我的歌单</string>
+    <string name="platform_accounts_expired">登录已失效，点一下重新登录</string>
+    <string name="platform_accounts_not_logged_in">未登录</string>
+    <string name="platform_accounts_no_login_needed">可直接搜索播放，无需登录</string>
+    <string name="platform_accounts_login_unsupported">该平台暂不支持登录</string>
+    <string name="platform_accounts_action_login">扫码登录</string>
+    <string name="platform_accounts_action_relogin">重新登录</string>
+    <string name="platform_accounts_action_logout">退出登录</string>
+    <string name="platform_accounts_logout_title">退出登录</string>
+    <string name="platform_accounts_logout_message">退出后会清掉本机保存的登录信息，会员曲目将不可播。</string>
+    <string name="platform_accounts_logout_confirm">退出</string>
+    <string name="platform_accounts_logout_cancel">取消</string>
+    <string name="platform_accounts_clear_all">清除所有登录信息</string>
+    <string name="platform_accounts_clear_all_message">会清掉所有平台在本机保存的登录信息，会员曲目将不可播。</string>
+    <string name="platform_accounts_clear_confirm">全部清除</string>
+    <string name="platform_accounts_close">关闭</string>
+
+    <!-- 扫码登录面板 -->
+    <string name="qr_login_title">登录%1$s</string>
+    <string name="qr_status_generating">正在生成二维码…</string>
+    <string name="qr_status_waiting">用手机上的%1$s App 扫一扫</string>
+    <string name="qr_status_scanned">已扫码，请在手机上点“确认登录”</string>
+    <string name="qr_status_expired">二维码过期了 · 点此刷新</string>
+    <string name="qr_status_confirming">正在确认登录…</string>
+    <string name="qr_status_success">已登录：%1$s</string>
+    <string name="qr_status_failed">登录没有完成，可以再试一次</string>
+    <string name="qr_status_offline">网络不通，稍后再试</string>
+    <string name="qr_bright_hint">看不清？把屏幕调亮一点</string>
+    <string name="qr_switch_lan">改用手机填写</string>
+    <string name="qr_switch_cookie">改用 Cookie</string>
+    <string name="qr_back">返回扫码</string>
+    <string name="qr_refresh">刷新二维码</string>
+    <string name="qr_retry">重试</string>
+    <string name="qr_code_desc">登录二维码</string>
+    <string name="qr_receive_hint">手机提交后会自动校验并保存</string>
+
+    <!-- 局域网手机填写 -->
+    <string name="lan_title">在手机上打开下面的地址</string>
+    <string name="lan_hint">手机和车机连同一个 Wi-Fi，用手机浏览器打开；5 分钟内有效，只能用一次。</string>
+    <string name="lan_code_label">配对码</string>
+    <string name="lan_no_wifi">没有找到可用的局域网地址，请先把车机连上 Wi-Fi，或改用粘贴 Cookie</string>
+    <string name="lan_waiting">等待手机提交…</string>
+    <string name="lan_received">已收到，正在校验…</string>
+    <string name="lan_invalid">提交的内容无法识别，请回到手机上重新填写</string>
+
+    <!-- 粘贴 Cookie -->
+    <string name="cookie_title">粘贴 Cookie</string>
+    <string name="cookie_hint">把浏览器里复制的 Cookie 粘贴到这里</string>
+    <string name="cookie_label">Cookie 内容</string>
+    <string name="cookie_validate">校验并保存</string>
+    <string name="cookie_invalid">Cookie 无效或已过期，请重新复制</string>
+    <string name="login_save_failed">登录信息保存失败，请重试</string>
+
+    <!-- 播放服务提示 -->
+    <string name="source_switch_notice">%1$s 放不了，已自动换到 %2$s 播放</string>
+    <string name="account_expired_notice">%1$s 登录已失效，可到 设置 › 平台账号 重新登录</string>
+</resources>
