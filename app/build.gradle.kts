@@ -63,4 +63,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("androidx.documentfile:documentfile:1.0.1")
     testImplementation("junit:junit:4.13.2")
+    // JVM 单测里 android.jar 的 org.json 是抛 "Stub!" 的空壳；引入官实现让解析纯函数单测可跑。
+    testImplementation("org.json:json:20231013")
 }
