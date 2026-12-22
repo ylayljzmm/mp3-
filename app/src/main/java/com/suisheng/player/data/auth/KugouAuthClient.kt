@@ -247,7 +247,7 @@ class KugouAuthClient : PlatformAuthClient {
         val clientTime = nowSeconds()
         val dfid = firstNonEmptyCookie(cookies["dfid"], "-")
         val mid = firstNonEmptyCookie(cookies["KUGOU_API_MID"], "-")
-        val params = listOf(
+        val params = linkedMapOf(
             "dfid" to dfid,
             "mid" to mid,
             "uuid" to "-",

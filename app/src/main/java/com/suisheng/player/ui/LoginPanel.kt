@@ -70,7 +70,7 @@ object LoginPanel {
             dialog = dialog,
             platform = platform,
             platformLabel = platformLabel,
-            client = client,
+            auth = client,
             accounts = accounts,
             settings = settings,
             onFinished = onFinished,
