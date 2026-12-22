@@ -283,6 +283,11 @@ class KugouAuthClient : PlatformAuthClient {
 
     // ------------------------------------------------------------------ 签名 / 编码
 
+    private fun md5Hex(text: String): String =
+        MessageDigest.getInstance("MD5")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
     private fun signParams(params: Map<String, String>): String =
         md5Hex(SIGN_KEY + params.entries.map { "${it.key}=${it.value}" }.sorted().joinToString("") + SIGN_KEY)
 
