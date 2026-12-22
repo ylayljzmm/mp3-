@@ -53,8 +53,10 @@ class NeteaseBrowseTest {
         assertEquals("全部", categories[0].name)
         assertEquals(1000, categories[0].count)
         assertEquals("流行", categories[1].name)
-        assertEquals("其他0", categories[2].name)
-        assertEquals("其他7", categories[9].name)
+        // 非热门分类按目录原顺序补足上限：先「摇滚」，再「其他0..6」（超过 8 个的截掉）
+        assertEquals("摇滚", categories[2].name)
+        assertEquals("其他0", categories[3].name)
+        assertEquals("其他6", categories[9].name)
         // 「全部」只留一个（来自 all，不重复收 sub 里的同名项）
         assertEquals(1, categories.count { it.name == "全部" })
         assertNull(NeteaseBrowse.parseCategories(JSONObject("{}")))
