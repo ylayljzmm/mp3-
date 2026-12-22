@@ -18,7 +18,7 @@ import kotlin.concurrent.thread
 object OnlineCoverLoader {
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 8_000
-    private const val PLACEHOLDER_RES = com.suisheng.player.R.drawable.ic_play
+    private val PLACEHOLDER_RES = com.suisheng.player.R.drawable.ic_play
 
     private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
