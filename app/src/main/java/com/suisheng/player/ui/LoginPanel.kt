@@ -2,6 +2,7 @@ package com.suisheng.player.ui
 
 import android.app.Dialog
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.view.LayoutInflater
 import android.view.WindowManager
 import androidx.core.view.isVisible
@@ -9,9 +10,15 @@ import com.google.android.material.color.MaterialColors
 import com.suisheng.player.R
 import com.suisheng.player.data.SettingsRepository
 import com.suisheng.player.data.auth.LanCookieServer
-import com.suisheng.player.data.auth.NeteaseAuthClient
+import com.suisheng.player.data.auth.LoginOutcome
 import com.suisheng.player.data.auth.PlatformAccounts
+import com.suisheng.player.data.auth.PlatformAuthClient
+import com.suisheng.player.data.auth.PlatformAuthClients
+import com.suisheng.player.data.auth.QrPoll
+import com.suisheng.player.data.auth.QrScanHint
+import com.suisheng.player.data.auth.QrSession
 import com.suisheng.player.data.music.MusicSources
+import com.suisheng.player.data.music.Net
 import com.suisheng.player.data.music.PlatformProfile
 import com.suisheng.player.databinding.PanelQrLoginBinding
 import com.suisheng.player.util.QrEncoder
@@ -26,33 +33,48 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 扫码登录面板（6.1）。
+ * 平台登录面板（6.1 扫码登录 → 6.3 多平台统一登录）。
  *
- * 三条路（同一张面板内切换）：
- * 1. **扫码**（主路径）：264dp 白底黑码 + 状态行；每 2 秒轮询一次，只在面板显示期间轮询，
- *    离开面板 / 关闭对话框立刻停；连续 3 次失败停下给「重试」；过期后清掉二维码给「刷新」；
- * 2. **手机填写**（不想在车机上打字）：车机显示局域网地址 + 6 位一次性配对码（5 分钟有效）；
- *    服务只在当前页存活；
- * 3. **粘贴 Cookie**：长按粘贴 → 校验 → 保存。
+ * 三条路（同一张面板内按平台能力切换）：
+ * 1. **扫码**（网易云 / 酷狗 / QQ 音乐）：264dp 白底二维码 + 状态行；每 2 秒轮询一次，
+ *    只在面板显示期间轮询，离开面板 / 关闭对话框立刻停；连续 3 次失败停下给「重试」；
+ *    过期后清掉二维码给「刷新」。网易云、酷狗的二维码由本机根据登录链接生成；
+ *    QQ 音乐走微信扫码，平台给的是二维码图片，下载后直接显示。
+ * 2. **手机填写**（不想在车机上打字，所有平台可用）：车机显示局域网地址 + 6 位一次性配对码
+ *    （5 分钟有效）；服务只在当前页存活。
+ * 3. **粘贴 Cookie**（所有平台可用；酷我 / 咪咕没有公开扫码通道，**直接进这一页**）：
+ *    长按粘贴 → 按平台校验 → 保存。
  *
  * 面板自己不存凭据：校验通过后交给 [PlatformAccounts]（加密落盘）；
  * 面板关闭时通过 [onFinished] 通知宿主刷新账号列表。
  */
-object QrLoginPanel {
+object LoginPanel {
 
     private const val POLL_INTERVAL_MS = 2_000L
     private const val MAX_POLL_FAILURES = 3
 
     fun show(
         context: Context,
-        platformLabel: String,
+        platform: String,
         accounts: PlatformAccounts,
         settings: SettingsRepository,
         onFinished: () -> Unit = {},
     ) {
+        val client = PlatformAuthClients.clientFor(platform) ?: return
+        val platformLabel = context.getString(MusicSources.labelRes(platform))
         val binding = PanelQrLoginBinding.inflate(LayoutInflater.from(context))
         val dialog = PanelHost.build(context, binding.root, scrollable = true)
-        val controller = Controller(context, binding, dialog, platformLabel, accounts, settings, onFinished)
+        val controller = Controller(
+            context = context,
+            binding = binding,
+            dialog = dialog,
+            platform = platform,
+            platformLabel = platformLabel,
+            client = client,
+            accounts = accounts,
+            settings = settings,
+            onFinished = onFinished,
+        )
         // 扫码页显示期间保持亮屏（设计硬要求：车机息屏后二维码扫不出来）
         dialog.setOnShowListener {
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -68,12 +90,13 @@ object QrLoginPanel {
         private val context: Context,
         private val binding: PanelQrLoginBinding,
         private val dialog: Dialog,
+        private val platform: String,
         private val platformLabel: String,
+        private val auth: PlatformAuthClient,
         private val accounts: PlatformAccounts,
         private val settings: SettingsRepository,
         private val onFinished: () -> Unit,
     ) {
-        private val auth = NeteaseAuthClient()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private var stage = Stage.QR
         private var pollJob: Job? = null
@@ -83,16 +106,22 @@ object QrLoginPanel {
 
         init {
             binding.qrTitle.text = context.getString(R.string.qr_login_title, platformLabel)
+            binding.cookieHint.text = context.getString(cookieHintRes(platform))
             binding.btnQrRetry.setOnClickListener { startQr() }
             binding.btnUseLan.setOnClickListener { switchToLan() }
             binding.btnUseCookie.setOnClickListener { switchToCookie() }
-            binding.btnLanBack.setOnClickListener { startQr() }
-            binding.btnCookieBack.setOnClickListener { startQr() }
+            binding.btnLanBack.setOnClickListener { if (auth.supportsQr) startQr() else switchToCookie() }
+            binding.btnCookieBack.setOnClickListener { if (auth.supportsQr) startQr() else switchToLan() }
             binding.btnCookieSave.setOnClickListener { submitCookie() }
+            if (!auth.supportsQr) {
+                // 没有扫码通道的平台：两个次级页互为退路，不出现「返回扫码」
+                binding.btnLanBack.text = context.getString(R.string.qr_back_to_cookie)
+                binding.btnCookieBack.text = context.getString(R.string.qr_switch_lan)
+            }
         }
 
         fun start() {
-            startQr()
+            if (auth.supportsQr) startQr() else switchToCookie()
         }
 
         fun dispose() {
@@ -107,49 +136,52 @@ object QrLoginPanel {
         // ------------------------------------------------------------------ 扫码
 
         private fun startQr() {
-            if (disposed) return
+            if (disposed || !auth.supportsQr) return
             stopLan()
             stopPoll()
             showStage(Stage.QR)
-            binding.qrCode.setMatrix(null)
+            clearQr()
             setStatus(context.getString(R.string.qr_status_generating))
             pollJob = scope.launch {
-                val unikey = withContext(Dispatchers.IO) { auth.createQr() }
-                if (unikey == null) {
+                val session = withContext(Dispatchers.IO) { auth.createQr() }
+                if (session == null) {
                     showRetryState(context.getString(R.string.qr_status_offline))
                     return@launch
                 }
-                binding.qrCode.setMatrix(QrEncoder.encode(auth.qrContent(unikey)))
-                setStatus(context.getString(R.string.qr_status_waiting, platformLabel))
+                if (!showQr(session)) {
+                    showRetryState(context.getString(R.string.qr_status_failed))
+                    return@launch
+                }
+                setStatus(waitingText())
                 var failures = 0
                 while (isActive && stage == Stage.QR && dialog.isShowing) {
                     delay(POLL_INTERVAL_MS)
                     if (stage != Stage.QR || !dialog.isShowing) break
-                    val result = withContext(Dispatchers.IO) { auth.pollQr(unikey) }
+                    val result = withContext(Dispatchers.IO) { auth.pollQr(session.key) }
                     when (result) {
-                        NeteaseAuthClient.QrPoll.Waiting -> {
+                        QrPoll.Waiting -> {
                             failures = 0
-                            setStatus(context.getString(R.string.qr_status_waiting, platformLabel))
+                            setStatus(waitingText())
                         }
-                        NeteaseAuthClient.QrPoll.Scanned -> {
+                        QrPoll.Scanned -> {
                             failures = 0
-                            setStatus(context.getString(R.string.qr_status_scanned))
+                            setStatus(scannedText())
                         }
-                        NeteaseAuthClient.QrPoll.Expired -> {
+                        QrPoll.Expired -> {
                             showRetryState(context.getString(R.string.qr_status_expired))
                             return@launch
                         }
-                        is NeteaseAuthClient.QrPoll.Confirmed -> {
+                        is QrPoll.Confirmed -> {
                             setStatus(context.getString(R.string.qr_status_confirming))
-                            val outcome = withContext(Dispatchers.IO) { auth.confirmCookie(result.cookie) }
-                            if (outcome is NeteaseAuthClient.LoginOutcome.Ok) {
+                            val outcome = withContext(Dispatchers.IO) { auth.confirmQrCookie(result.cookie) }
+                            if (outcome is LoginOutcome.Ok) {
                                 completeLogin(outcome)
                             } else {
                                 showRetryState(context.getString(R.string.qr_status_failed))
                             }
                             return@launch
                         }
-                        NeteaseAuthClient.QrPoll.Failed -> {
+                        QrPoll.Failed -> {
                             failures++
                             if (failures >= MAX_POLL_FAILURES) {
                                 showRetryState(context.getString(R.string.qr_status_offline))
@@ -161,8 +193,55 @@ object QrLoginPanel {
             }
         }
 
-        private fun showRetryState(message: String) {
+        /** 把二维码显示出来：文本内容本机编码，图片先下载解码；失败返回 false。 */
+        private suspend fun showQr(session: QrSession): Boolean {
+            val content = session.content
+            if (!content.isNullOrBlank()) {
+                val matrix = runCatching { QrEncoder.encode(content) }.getOrNull() ?: return false
+                binding.qrImage.isVisible = false
+                binding.qrCode.isVisible = true
+                binding.qrCode.setMatrix(matrix)
+                return true
+            }
+            val imageUrl = session.imageUrl
+            if (!imageUrl.isNullOrBlank()) {
+                val bitmap = withContext(Dispatchers.IO) {
+                    val bytes = Net.getBytes(imageUrl, mapOf("Referer" to "https://open.weixin.qq.com/"))
+                        ?: return@withContext null
+                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                } ?: return false
+                binding.qrCode.setMatrix(null)
+                binding.qrCode.isVisible = false
+                binding.qrImage.setImageBitmap(bitmap)
+                binding.qrImage.isVisible = true
+                return true
+            }
+            return false
+        }
+
+        private fun clearQr() {
             binding.qrCode.setMatrix(null)
+            binding.qrCode.isVisible = true
+            binding.qrImage.setImageDrawable(null)
+            binding.qrImage.isVisible = false
+        }
+
+        private fun waitingText(): String =
+            if (auth.scanHint == QrScanHint.WECHAT) {
+                context.getString(R.string.qr_status_waiting_wechat)
+            } else {
+                context.getString(R.string.qr_status_waiting, platformLabel)
+            }
+
+        private fun scannedText(): String =
+            if (auth.scanHint == QrScanHint.WECHAT) {
+                context.getString(R.string.qr_status_scanned_wechat)
+            } else {
+                context.getString(R.string.qr_status_scanned)
+            }
+
+        private fun showRetryState(message: String) {
+            clearQr()
             setStatus(message, error = true)
             binding.qrStatus.isClickable = true
             binding.qrStatus.setOnClickListener { startQr() }
@@ -175,6 +254,7 @@ object QrLoginPanel {
             if (disposed) return
             stopPoll()
             showStage(Stage.LAN)
+            setStatus(context.getString(R.string.qr_receive_hint))
             startLanSession()
         }
 
@@ -210,14 +290,14 @@ object QrLoginPanel {
             binding.lanStatus.text = context.getString(R.string.lan_received)
             val outcome = withContext(Dispatchers.IO) { auth.loginWithCookie(raw) }
             when (outcome) {
-                is NeteaseAuthClient.LoginOutcome.Ok -> {
+                is LoginOutcome.Ok -> {
                     stopLan()
                     completeLogin(outcome)
                 }
-                NeteaseAuthClient.LoginOutcome.Invalid -> {
+                LoginOutcome.Invalid -> {
                     // 配对码已用掉：重新开一轮（新码），让用户回手机上再提交一次
-                    binding.lanStatus.text = context.getString(R.string.lan_invalid)
                     startLanSession()
+                    binding.lanStatus.text = context.getString(R.string.lan_invalid)
                 }
             }
         }
@@ -229,6 +309,7 @@ object QrLoginPanel {
             stopPoll()
             stopLan()
             showStage(Stage.COOKIE)
+            setStatus(context.getString(R.string.cookie_status_tip))
             binding.cookieError.isVisible = false
             binding.btnCookieSave.isEnabled = true
         }
@@ -246,8 +327,8 @@ object QrLoginPanel {
                 val outcome = withContext(Dispatchers.IO) { auth.loginWithCookie(raw) }
                 binding.btnCookieSave.isEnabled = true
                 when (outcome) {
-                    is NeteaseAuthClient.LoginOutcome.Ok -> completeLogin(outcome)
-                    NeteaseAuthClient.LoginOutcome.Invalid -> {
+                    is LoginOutcome.Ok -> completeLogin(outcome)
+                    LoginOutcome.Invalid -> {
                         binding.cookieError.text = context.getString(R.string.cookie_invalid)
                         binding.cookieError.isVisible = true
                     }
@@ -257,21 +338,27 @@ object QrLoginPanel {
 
         // ------------------------------------------------------------------ 收尾
 
-        private suspend fun completeLogin(outcome: NeteaseAuthClient.LoginOutcome.Ok) {
+        private suspend fun completeLogin(outcome: LoginOutcome.Ok) {
             if (completionStarted) return
             completionStarted = true
             stopLan()
             // 加密落盘放 IO：Keystore 首次生成密钥在部分车机上会卡几十毫秒
             val saved = withContext(Dispatchers.IO) {
-                accounts.saveLogin(MusicSources.NETEASE, outcome.cookie, outcome.profile)
+                accounts.saveLogin(platform, outcome.cookie, outcome.profile)
             }
             if (!saved) {
                 completionStarted = false
                 setStatus(context.getString(R.string.login_save_failed), error = true)
-                binding.btnQrRetry.isVisible = true
+                if (stage == Stage.QR) {
+                    binding.btnQrRetry.isVisible = true
+                } else if (stage == Stage.COOKIE) {
+                    binding.btnCookieSave.isEnabled = true
+                    binding.cookieError.text = context.getString(R.string.login_save_failed)
+                    binding.cookieError.isVisible = true
+                }
                 return
             }
-            settings.clearAccountExpiryNotice(MusicSources.NETEASE)
+            settings.clearAccountExpiryNotice(platform)
             showSuccessAndDismiss(outcome.profile)
         }
 
@@ -315,5 +402,14 @@ object QrLoginPanel {
             lanServer?.stop()
             lanServer = null
         }
+    }
+
+    /** 各平台 Cookie 的获取提示（粘贴 / 手机填写共用）。 */
+    private fun cookieHintRes(platform: String): Int = when (platform) {
+        MusicSources.KUGOU -> R.string.cookie_hint_kugou
+        MusicSources.TENCENT -> R.string.cookie_hint_qq
+        MusicSources.KUWO -> R.string.cookie_hint_kuwo
+        MusicSources.MIGU -> R.string.cookie_hint_migu
+        else -> R.string.cookie_hint
     }
 }

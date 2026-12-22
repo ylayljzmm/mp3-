@@ -1,12 +1,12 @@
 package com.suisheng.player.data.auth
 
+import com.suisheng.player.data.music.MusicSources
 import com.suisheng.player.data.music.NeteaseSource
 import com.suisheng.player.data.music.Net
-import com.suisheng.player.data.music.PlatformProfile
 import org.json.JSONObject
 
 /**
- * 网易云音乐登录客户端（6.1：扫码为主，Cookie 粘贴为辅）。
+ * 网易云音乐登录客户端（6.1 起：扫码为主，Cookie 粘贴 / 手机填写为辅；6.3 接入统一接口）。
  *
  * ## 实测过的接口
  *
@@ -21,23 +21,21 @@ import org.json.JSONObject
  *
  * 本类不落盘、不缓存：凭据的保存与失效标记都在 [PlatformAccounts]。
  */
-class NeteaseAuthClient {
+class NeteaseAuthClient : PlatformAuthClient {
 
-    sealed interface QrPoll {
-        object Waiting : QrPoll
-        object Scanned : QrPoll
-        data class Confirmed(val cookie: String) : QrPoll
-        object Expired : QrPoll
-        object Failed : QrPoll
+    override val platform: String = MusicSources.NETEASE
+
+    override val supportsQr: Boolean = true
+
+    override fun createQr(): QrSession? {
+        val unikey = createQrKey() ?: return null
+        return QrSession(key = unikey, content = qrContent(unikey))
     }
 
-    sealed interface LoginOutcome {
-        data class Ok(val cookie: String, val profile: PlatformProfile) : LoginOutcome
-        object Invalid : LoginOutcome
-    }
+    override fun pollQr(key: String): QrPoll = pollQrKey(key)
 
     /** 生成一个新的扫码 unikey；失败（断网 / 接口变动）返回 null。 */
-    fun createQr(): String? {
+    fun createQrKey(): String? {
         val resp = Net.post(
             "$BASE/api/login/qrcode/unikey",
             "type=1",
@@ -52,7 +50,7 @@ class NeteaseAuthClient {
     /** 二维码里要画的内容。 */
     fun qrContent(unikey: String): String = "https://music.163.com/login?codekey=$unikey"
 
-    fun pollQr(unikey: String): QrPoll {
+    fun pollQrKey(unikey: String): QrPoll {
         val url = "$BASE/api/login/qrcode/client/login?type=1&key=${Net.encode(unikey)}"
         val resp = Net.get(url, mapOf("Referer" to REFERER)) ?: return QrPoll.Failed
         if (resp.code !in 200..299) return QrPoll.Failed
@@ -78,15 +76,15 @@ class NeteaseAuthClient {
     }
 
     /** 扫码确认后：用拿到的 Cookie 换一次账号信息（顺带证明 Cookie 有效）。 */
-    fun confirmCookie(cookie: String): LoginOutcome {
+    override fun confirmQrCookie(cookie: String): LoginOutcome {
         val clean = CookieSanitizer.sanitize(cookie) ?: return LoginOutcome.Invalid
         val profile = NeteaseSource.fetchAccount(clean) ?: return LoginOutcome.Invalid
         return LoginOutcome.Ok(clean, profile)
     }
 
     /** 用户粘贴 Cookie：清洗后先校验再返回。 */
-    fun loginWithCookie(rawCookie: String): LoginOutcome {
-        val clean = CookieSanitizer.sanitize(rawCookie) ?: return LoginOutcome.Invalid
+    override fun loginWithCookie(raw: String): LoginOutcome {
+        val clean = CookieSanitizer.sanitize(raw) ?: return LoginOutcome.Invalid
         if (clean.isEmpty()) return LoginOutcome.Invalid
         val profile = NeteaseSource.fetchAccount(clean) ?: return LoginOutcome.Invalid
         return LoginOutcome.Ok(clean, profile)

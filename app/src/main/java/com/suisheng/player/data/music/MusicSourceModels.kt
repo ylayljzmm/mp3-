@@ -14,9 +14,9 @@ import kotlin.math.abs
  *
  * - [direct]：该平台是否有直连适配器（不依赖「在线音乐接口地址」这个第三方基址）；
  *   直连源在基址不可达时仍然可用，这是 6.1「失败隔离」的基础；
- * - [supportsLogin]：该平台是否已经过实测、具备可用的登录方式（目前仅网易云：
- *   扫码 + Cookie 两路，接口实测可用）。**没验证过的平台不显示扫码入口**，
- *   避免摆一个扫不出结果的二维码。
+ * - [supportsLogin]：该平台是否具备可用的登录方式。6.3 起五个平台都已验证：
+ *   网易云 / 酷狗为 App 扫码 + Cookie，QQ 音乐为微信扫码 + Cookie，酷我 / 咪咕为 Cookie 登录
+ *   （平台没有公开扫码通道，登录面板直接进粘贴 Cookie 页）。
  */
 data class MusicSourceSpec(
     val id: String,
@@ -37,10 +37,10 @@ object MusicSources {
 
     private val specs: List<MusicSourceSpec> = listOf(
         MusicSourceSpec(NETEASE, R.string.lyric_provider_netease, direct = true, supportsLogin = true),
-        MusicSourceSpec(KUWO, R.string.music_source_kuwo, direct = true, supportsLogin = false),
-        MusicSourceSpec(TENCENT, R.string.lyric_provider_qq, direct = false, supportsLogin = false),
-        MusicSourceSpec(KUGOU, R.string.lyric_provider_kugou, direct = false, supportsLogin = false),
-        MusicSourceSpec(MIGU, R.string.lyric_provider_migu, direct = false, supportsLogin = false),
+        MusicSourceSpec(KUWO, R.string.music_source_kuwo, direct = true, supportsLogin = true),
+        MusicSourceSpec(TENCENT, R.string.lyric_provider_qq, direct = false, supportsLogin = true),
+        MusicSourceSpec(KUGOU, R.string.lyric_provider_kugou, direct = false, supportsLogin = true),
+        MusicSourceSpec(MIGU, R.string.lyric_provider_migu, direct = false, supportsLogin = true),
     )
 
     fun all(): List<MusicSourceSpec> = specs

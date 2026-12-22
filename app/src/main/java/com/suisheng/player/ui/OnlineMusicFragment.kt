@@ -862,9 +862,14 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
     private fun refreshMine() {
         val views = _binding ?: return
         val account = accounts.account(MusicSources.NETEASE)
+        val loggedIn = accounts.accounts().filter { !it.expired }
         when {
-            account != null && !account.expired -> {
-                views.mineAccountTitle.text = getString(R.string.online_mine_account_logged_in, account.nickname)
+            loggedIn.isNotEmpty() -> {
+                views.mineAccountTitle.text = if (loggedIn.size == 1) {
+                    getString(R.string.online_mine_account_logged_in, loggedIn[0].nickname)
+                } else {
+                    getString(R.string.online_mine_account_logged_multi, loggedIn.size)
+                }
                 views.mineAccountSummary.text = getString(R.string.online_mine_account_logged_in_summary)
                 views.mineAccountAction.text = getString(R.string.online_mine_account_action_manage)
             }
@@ -874,9 +879,16 @@ class OnlineMusicFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHa
                 views.mineAccountAction.text = getString(R.string.online_mine_account_action_relogin)
             }
             else -> {
-                views.mineAccountTitle.text = getString(R.string.online_mine_account_login_title)
-                views.mineAccountSummary.text = getString(R.string.online_mine_account_login_summary)
-                views.mineAccountAction.text = getString(R.string.online_mine_account_action_login)
+                val title = accounts.accounts().firstOrNull { it.expired }
+                if (title != null) {
+                    views.mineAccountTitle.text = getString(R.string.online_mine_account_expired_title)
+                    views.mineAccountSummary.text = getString(R.string.online_mine_account_expired_summary)
+                    views.mineAccountAction.text = getString(R.string.online_mine_account_action_relogin)
+                } else {
+                    views.mineAccountTitle.text = getString(R.string.online_mine_account_login_title)
+                    views.mineAccountSummary.text = getString(R.string.online_mine_account_login_summary)
+                    views.mineAccountAction.text = getString(R.string.online_mine_account_action_login)
+                }
             }
         }
         views.mineFavoritesSubtitle.text = getString(R.string.online_mine_count, library.standaloneFavoriteSongs().size)

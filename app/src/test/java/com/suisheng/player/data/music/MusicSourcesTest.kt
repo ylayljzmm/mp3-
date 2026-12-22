@@ -32,9 +32,33 @@ class MusicSourcesTest {
     }
 
     @Test
-    fun `只有实测通过登录的平台才声明支持登录`() {
+    fun `五个平台都具备可用的登录方式`() {
         val login = MusicSources.all().filter { it.supportsLogin }.map { it.id }
-        assertEquals(listOf(MusicSources.NETEASE), login)
+        assertEquals(
+            listOf(
+                MusicSources.NETEASE,
+                MusicSources.KUWO,
+                MusicSources.TENCENT,
+                MusicSources.KUGOU,
+                MusicSources.MIGU,
+            ),
+            login,
+        )
+    }
+
+    @Test
+    fun `扫码能力按平台如实声明`() {
+        val clients = MusicSources.all().associate { it.id to com.suisheng.player.data.auth.PlatformAuthClients.clientFor(it.id) }
+        assertNotNull(clients[MusicSources.NETEASE])
+        assertNotNull(clients[MusicSources.KUGOU])
+        assertNotNull(clients[MusicSources.TENCENT])
+        assertNotNull(clients[MusicSources.KUWO])
+        assertNotNull(clients[MusicSources.MIGU])
+        assertTrue(clients[MusicSources.NETEASE]!!.supportsQr)
+        assertTrue(clients[MusicSources.KUGOU]!!.supportsQr)
+        assertTrue(clients[MusicSources.TENCENT]!!.supportsQr)
+        assertFalse(clients[MusicSources.KUWO]!!.supportsQr)
+        assertFalse(clients[MusicSources.MIGU]!!.supportsQr)
     }
 
     @Test

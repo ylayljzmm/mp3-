@@ -30,8 +30,9 @@ import kotlin.concurrent.thread
  * 每个平台一行，按 [MusicSources] 的顺序列出并如实标注状态：
  * - 已登录：昵称 + 「可播放会员曲目、可看我的歌单」+ 「退出登录」（二次确认）；
  * - 已失效：「登录已失效，点一下重新登录」+ 「重新登录」；
- * - 未登录：可登录的给「扫码登录」；不可登录的直说原因（「可直接搜索播放，无需登录」/
- *   「该平台暂不支持登录」）——**不给不能用的入口**。
+ * - 未登录：按平台能力给入口（6.3 起五个平台都可登录）——有扫码通道的给「扫码登录」，
+ *   只有 Cookie 通道的（酷我 / 咪咕）给「Cookie 登录」；点进去都在同一个 [LoginPanel] 里
+ *   完成，面板内再按平台支持情况提供扫码 / 手机填写 / 粘贴 Cookie。
  *
  * 退出登录与清除全部都会删掉本机保存的凭据（`PlatformAccounts`），其它平台不受影响。
  */
@@ -123,7 +124,7 @@ object PlatformAccountsPanel {
         }
         statusView.text = when {
             account != null && !account.expired -> {
-                if (spec.supportsLogin) {
+                if (spec.id == com.suisheng.player.data.music.MusicSources.NETEASE) {
                     context.getString(R.string.platform_accounts_logged_in_cap, account.nickname)
                 } else {
                     context.getString(R.string.platform_accounts_logged_in, account.nickname)
@@ -139,8 +140,9 @@ object PlatformAccountsPanel {
         row.addView(textColumn)
 
         if (spec.supportsLogin) {
+            val hasQr = com.suisheng.player.data.auth.PlatformAuthClients.clientFor(spec.id)?.supportsQr == true
             val buttonTextRes = when {
-                account == null -> R.string.platform_accounts_action_login
+                account == null -> if (hasQr) R.string.platform_accounts_action_login else R.string.platform_accounts_action_cookie_login
                 account.expired -> R.string.platform_accounts_action_relogin
                 else -> R.string.platform_accounts_action_logout
             }
@@ -160,9 +162,9 @@ object PlatformAccountsPanel {
             action.setOnClickListener {
                 when {
                     account == null || account.expired -> {
-                        QrLoginPanel.show(
+                        LoginPanel.show(
                             context = context,
-                            platformLabel = context.getString(spec.labelRes),
+                            platform = spec.id,
                             accounts = accounts,
                             settings = settings,
                             onFinished = { onChanged() },

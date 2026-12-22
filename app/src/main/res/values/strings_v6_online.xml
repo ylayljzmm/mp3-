@@ -30,6 +30,7 @@
     <string name="platform_accounts_no_login_needed">可直接搜索播放，无需登录</string>
     <string name="platform_accounts_login_unsupported">该平台暂不支持登录</string>
     <string name="platform_accounts_action_login">扫码登录</string>
+    <string name="platform_accounts_action_cookie_login">Cookie 登录</string>
     <string name="platform_accounts_action_relogin">重新登录</string>
     <string name="platform_accounts_action_logout">退出登录</string>
     <string name="platform_accounts_logout_title">退出登录</string>
@@ -45,7 +46,9 @@
     <string name="qr_login_title">登录%1$s</string>
     <string name="qr_status_generating">正在生成二维码…</string>
     <string name="qr_status_waiting">用手机上的%1$s App 扫一扫</string>
+    <string name="qr_status_waiting_wechat">请用微信扫一扫，并在手机上确认登录</string>
     <string name="qr_status_scanned">已扫码，请在手机上点“确认登录”</string>
+    <string name="qr_status_scanned_wechat">已扫码，请在微信里点“确认登录”</string>
     <string name="qr_status_expired">二维码过期了 · 点此刷新</string>
     <string name="qr_status_confirming">正在确认登录…</string>
     <string name="qr_status_success">已登录：%1$s</string>
@@ -55,6 +58,12 @@
     <string name="qr_switch_lan">改用手机填写</string>
     <string name="qr_switch_cookie">改用 Cookie</string>
     <string name="qr_back">返回扫码</string>
+    <string name="qr_back_to_cookie">返回粘贴 Cookie</string>
+    <string name="cookie_status_tip">登录信息只保存在本机并加密</string>
+    <string name="cookie_hint_kugou">酷狗音乐 App 或网页版登录后，从浏览器开发者工具复制 Cookie，至少要有 token 和 userid。</string>
+    <string name="cookie_hint_qq">QQ 音乐网页版登录后，从浏览器开发者工具复制 Cookie，至少要有 uin 和 qm_keyst（或 qqmusic_key）。</string>
+    <string name="cookie_hint_kuwo">酷我音乐网页版登录后，从浏览器开发者工具复制 Cookie，至少要有 uid 和 token。</string>
+    <string name="cookie_hint_migu">咪咕音乐网页版登录后，从浏览器开发者工具复制 Cookie，至少要有 migu_music_nickname（或能取到账号信息的登录态）。</string>
     <string name="qr_refresh">刷新二维码</string>
     <string name="qr_retry">重试</string>
     <string name="qr_code_desc">登录二维码</string>
@@ -110,7 +119,8 @@
 
     <!-- 我的页 -->
     <string name="online_mine_account_logged_in">已登录：%1$s</string>
-    <string name="online_mine_account_logged_in_summary">可查看平台歌单；会员曲目登录后可直接播放</string>
+    <string name="online_mine_account_logged_multi">已登录 %1$d 个平台</string>
+    <string name="online_mine_account_logged_in_summary">可管理各平台账号；网易云音乐登录后可查看平台歌单</string>
     <string name="online_mine_account_expired_title">平台账号登录已失效</string>
     <string name="online_mine_account_expired_summary">重新登录后可查看平台歌单</string>
     <string name="online_mine_account_login_title">未登录平台账号</string>

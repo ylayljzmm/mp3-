@@ -60,6 +60,17 @@
                 android:background="#FFFFFF"
                 android:contentDescription="@string/qr_code_desc" />
 
+            <!-- 平台直接给二维码图片时（QQ 音乐的微信扫码）显示这一张，和 qrCode 二选一 -->
+            <ImageView
+                android:id="@+id/qrImage"
+                android:layout_width="264dp"
+                android:layout_height="264dp"
+                android:background="#FFFFFF"
+                android:contentDescription="@string/qr_code_desc"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/qrBrightHint"
                 android:layout_width="wrap_content"
@@ -206,6 +217,16 @@
                 android:text="@string/cookie_title"
                 android:textColor="?attr/colorOnSurface"
                 android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/cookieHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/cookie_hint"
+                android:textColor="?attr/colorOnSurfaceVariant"
+                android:textSize="13sp" />
 
             <com.google.android.material.textfield.TextInputLayout
                 android:id="@+id/cookieInputLayout"
