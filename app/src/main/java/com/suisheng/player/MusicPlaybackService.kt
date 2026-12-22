@@ -137,6 +137,15 @@ class MusicPlaybackService : MediaSessionService() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
     private var foregroundStarted = false
+    /**
+     * 当前这首的进度是否写入「上次播放」记录（6.3.1）。
+     *
+     * 自动跳过不可播曲目（`skipUnplayableVip`）时置 false：一次读盘失败跳到下一首，
+     * 不该把上次记住的歌与秒数覆盖成随机/下一首的 0 秒。
+     */
+    private var persistCurrent = true
+    /** progressRunnable 上一帧的真实播放态，用来识别「用户按暂停」。 */
+    private var lastTickPlaying = false
     private var playlistJob: Job? = null
     private val mediaButtonReceiver by lazy { ComponentName(this, CarMediaButtonReceiver::class.java) }
     private val mediaControlRecovery = MediaControlRecoveryPolicy()
@@ -165,10 +174,20 @@ class MusicPlaybackService : MediaSessionService() {
         override fun run() {
             val p = exoPlayer ?: return
             val song = playlist.getOrNull(currentIndex)
+            if (p.isPlaying) {
+                // 真正出声：续播已落地，用户也没有在暂停态
+                PlaybackStateHolder.setResuming(false)
+                PlaybackStateHolder.setUserPaused(false)
+            } else if (lastTickPlaying && p.playbackState != Player.STATE_ENDED) {
+                // 从「在播」变成「停住」：用户按了暂停（或失焦暂停），后台扫描不应再自动顶起
+                PlaybackStateHolder.setUserPaused(true)
+            }
+            lastTickPlaying = p.isPlaying
             PlaybackStateHolder.update(song, p.isPlaying, p.currentPosition, currentLines, p.duration.coerceAtLeast(0L))
             runCatching { LyricsOverlayService.updateLyrics(applicationContext, PlaybackStateHolder.lyricState) }
             updateClusterMetadata(song, p.currentPosition)
-            if (++saveTick % 25 == 0) {
+            // 6.3.1：约 1 秒落一次盘（原来 3 秒），车机 ACC 直接断电时最多丢 1 秒左右
+            if (++saveTick % 8 == 0) {
                 persistProgress(song, p.currentPosition)
             }
             if (p.isPlaying && saveTick % 50 == 0) {
@@ -383,6 +402,8 @@ class MusicPlaybackService : MediaSessionService() {
                 val seek = cmd.getLongExtra(EXTRA_SEEK, 0L).coerceAtLeast(0L)
                 runCatching {
                     val p = exoPlayer ?: return@runCatching
+                    persistCurrent = true
+                    PlaybackStateHolder.setUserPaused(false)
                     p.seekTo(seek)
                     if (!p.isPlaying) p.play()
                 }
@@ -609,8 +630,11 @@ class MusicPlaybackService : MediaSessionService() {
         playSongAt(currentIndex, seekMs)
     }
 
-    private fun playSongAt(index: Int, seekMs: Long = 0L) {
-        if (index !in playlist.indices) return
+    private fun playSongAt(index: Int, seekMs: Long = 0L, persist: Boolean = true) {
+        if (index !in playlist.indices) {
+            PlaybackStateHolder.setResuming(false)
+            return
+        }
         val song = playlist[index]
         if (MediaPath.isStream(song.path)) {
             metadataScope.launch {
@@ -619,7 +643,7 @@ class MusicPlaybackService : MediaSessionService() {
                     handler.post { handleUnplayableSong(index) }
                     return@launch
                 }
-                handler.post { startPlaybackResolved(song, index, seekMs, streamUrl) }
+                handler.post { startPlaybackResolved(song, index, seekMs, streamUrl, persist) }
             }
             return
         }
@@ -628,13 +652,21 @@ class MusicPlaybackService : MediaSessionService() {
             handleUnplayableSong(index)
             return
         }
-        startPlaybackResolved(song, index, seekMs, null)
+        startPlaybackResolved(song, index, seekMs, null, persist)
     }
 
-    private fun startPlaybackResolved(song: Song, index: Int, seekMs: Long, streamUrl: String?) {
+    private fun startPlaybackResolved(
+        song: Song,
+        index: Int,
+        seekMs: Long,
+        streamUrl: String?,
+        persist: Boolean = true,
+    ) {
         runCatching {
             acquireAudioFocus()
             currentIndex = index
+            persistCurrent = persist
+            PlaybackStateHolder.setUserPaused(false)
             val player = exoPlayer ?: return@runCatching
             val item = if (streamUrl != null) {
                 buildMediaItem(song).buildUpon().setUri(streamUrl).build()
@@ -722,14 +754,17 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     private fun handleUnplayableSong(index: Int) {
+        PlaybackStateHolder.setResuming(false)
         if (settings.skipUnplayableVip && PlaybackStateHolder.activeLibrary == LibraryKind.ONLINE) {
             playNextSkipping(index)
         }
     }
 
     private fun handlePlaybackFailure() {
-        if (settings.skipUnplayableVip) {
-            playNext()
+        PlaybackStateHolder.setResuming(false)
+        // 只对在线库做「跳过不可播」；本地/ U 盘读错时不要随机跳下一首（会把上次记录顶掉）
+        if (settings.skipUnplayableVip && PlaybackStateHolder.activeLibrary == LibraryKind.ONLINE) {
+            playNext(auto = false, persist = false)
         }
     }
 
@@ -737,7 +772,7 @@ class MusicPlaybackService : MediaSessionService() {
         if (playlist.isEmpty()) return
         val next = (fromIndex + 1) % playlist.size
         if (next == fromIndex) return
-        playSongAt(next)
+        playSongAt(next, persist = false)
     }
 
     private fun songFileReadable(song: Song): Boolean {
@@ -1348,7 +1383,16 @@ class MusicPlaybackService : MediaSessionService() {
                 }
                 return@runCatching
             }
-            if (shouldPlay) p.play() else p.pause()
+            if (shouldPlay) {
+                persistCurrent = true
+                PlaybackStateHolder.setUserPaused(false)
+                PlaybackStateHolder.setResuming(false)
+                p.play()
+            } else {
+                PlaybackStateHolder.setUserPaused(true)
+                PlaybackStateHolder.setResuming(false)
+                p.pause()
+            }
             val song = playlist.getOrNull(currentIndex)
             updateNotification(song)
             PlaybackStateHolder.update(song, p.isPlaying, p.currentPosition, currentLines, p.duration.coerceAtLeast(0L))
@@ -1362,11 +1406,11 @@ class MusicPlaybackService : MediaSessionService() {
      * @param auto true 表示「播完自动续播」。单曲循环只在自动续播时重播当前曲；
      * 手动下一曲、跳过不可播曲目仍强制切下一首，避免死循环。
      */
-    private fun playNext(auto: Boolean = false) {
+    private fun playNext(auto: Boolean = false, persist: Boolean = true) {
         runCatching {
             if (playlist.isEmpty()) return@runCatching
             if (auto && PlaybackStateHolder.playMode == PlaybackMode.REPEAT_ONE) {
-                playSongAt(currentIndex)
+                playSongAt(currentIndex, persist = persist)
                 return@runCatching
             }
             val next = when (PlaybackStateHolder.playMode) {
@@ -1377,7 +1421,7 @@ class MusicPlaybackService : MediaSessionService() {
                 PlaybackMode.REPEAT_ONE, PlaybackMode.ORDER ->
                     if (currentIndex + 1 < playlist.size) currentIndex + 1 else 0
             }
-            playSongAt(next)
+            playSongAt(next, persist = persist)
         }.onFailure {
             android.util.Log.e(TAG, "playNext failed", it)
         }
@@ -1688,11 +1732,26 @@ class MusicPlaybackService : MediaSessionService() {
 
     private fun persistProgress(song: Song?, positionMs: Long) {
         if (song == null) return
+        if (!persistCurrent) return
         val library = PlaybackStateHolder.activeLibrary
         settings.setLastSong(library, song.path, positionMs)
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 从最近任务划掉前再存一次当前进度，减少「刚听一半就被清掉」的丢失
+        runCatching {
+            val song = playlist.getOrNull(currentIndex)
+            if (song != null) persistProgress(song, exoPlayer?.currentPosition ?: 0L)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        runCatching {
+            val song = playlist.getOrNull(currentIndex)
+            if (song != null) persistProgress(song, exoPlayer?.currentPosition ?: 0L)
+        }
+        PlaybackStateHolder.setResuming(false)
         handler.removeCallbacks(progressRunnable)
         releaseAudioFocus()
         unregisterMediaButtonReceiver()

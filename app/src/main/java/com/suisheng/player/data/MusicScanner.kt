@@ -16,23 +16,53 @@ class MusicScanner(
 ) {
     private val audioExtensions = setOf("mp3", "flac", "m4a", "wav", "ogg", "aac")
 
-    fun scan(): List<Song> {
+    /**
+     * 一次扫描的结果（6.3.1）。
+     *
+     * [complete] 为 false 表示有配置的扫描根所在存储卷还没挂载（典型是开机后 U 盘还没就绪）：
+     * 这时的歌单只是残缺快照，调用方不能拿它覆盖曲库缓存、列表或上次播放记录。
+     */
+    data class ScanResult(
+        val songs: List<Song>,
+        val complete: Boolean,
+        val missingRoots: List<String>,
+    )
+
+    fun scan(): List<Song> = scanDetailed().songs
+
+    fun scanDetailed(): ScanResult {
+        val readiness = StorageReadiness()
+        val missing = ScanCompleteness.missingRoots(
+            resolvePaths().map { it.absolutePath },
+            treeUris,
+            readiness::isVolumeMounted,
+        )
         val merged = linkedMapOf<String, Song>()
+        val meta = ScanMetaCache(context)
         // Each source is guarded independently: one bad provider (a head unit with a
         // restricted MediaStore projection, an unmounted USB volume, a revoked SAF
         // grant) must not take the whole library — or the app — down with it.
         runCatching { scanMediaStore() }
             .getOrDefault(emptyList())
             .forEach { merged[it.path] = it }
-        runCatching { scanDirectories(resolvePaths()) }
+        runCatching { scanDirectories(resolvePaths(), merged, meta) }
             .getOrDefault(emptyList())
             .forEach { song ->
-                if (!merged.containsKey(song.path)) merged[song.path] = song
+                val prev = merged[song.path]
+                if (prev == null || (prev.durationMs <= 0L && song.durationMs > 0L)) {
+                    merged[song.path] = song
+                }
             }
-        runCatching { scanDocumentTrees() }
+        runCatching { scanDocumentTrees(meta) }
             .getOrDefault(emptyList())
             .forEach { merged[it.path] = it }
-        return merged.values.sortedBy { it.title.lowercase() }
+        val complete = missing.isEmpty()
+        runCatching { meta.save(complete) }
+        return ScanResult(
+            songs = merged.values.sortedBy { it.title.lowercase() },
+            complete = complete,
+            missingRoots = missing,
+        )
     }
 
     private fun resolvePaths(): List<File> {
@@ -106,37 +136,53 @@ class MusicScanner(
         return songs
     }
 
-    private fun scanDirectories(paths: List<File>): List<Song> {
+    private fun scanDirectories(
+        paths: List<File>,
+        known: Map<String, Song>,
+        meta: ScanMetaCache,
+    ): List<Song> {
         val songs = mutableListOf<Song>()
         var id = 1L
         for (root in paths) {
             if (!root.exists() || !root.isDirectory) continue
-            root.walkTopDown().maxDepth(8)
-                .filter { it.isFile && isAudioFile(it.absolutePath) }
-                .forEach { file ->
-                    val (durationMs, album) = readMetadata(file.absolutePath)
-                    songs.add(
-                        Song(
-                            id = id++,
-                            title = file.nameWithoutExtension,
-                            artist = file.parentFile?.name ?: "本地音乐",
-                            path = file.absolutePath,
-                            lrcPath = findLrc(file.absolutePath),
-                            durationMs = durationMs,
-                            album = album
-                        )
-                    )
+            val files = runCatching {
+                root.walkTopDown().maxDepth(8)
+                    .filter { it.isFile && isAudioFile(it.absolutePath) }
+                    .toList()
+            }.getOrDefault(emptyList())
+            for (file in files) {
+                val path = file.absolutePath
+                // MediaStore 已给出有效时长的曲目直接复用，不再为它开一次元数据读取
+                val existing = known[path]
+                if (existing != null && existing.durationMs > 0L) continue
+                val size = runCatching { file.length() }.getOrDefault(0L)
+                val mtime = runCatching { file.lastModified() }.getOrDefault(0L)
+                val cached = meta.lookup(path, size, mtime)
+                val (durationMs, album) = cached ?: readMetadata(path).also {
+                    meta.put(path, size, mtime, it.first, it.second)
                 }
+                songs.add(
+                    Song(
+                        id = id++,
+                        title = file.nameWithoutExtension,
+                        artist = file.parentFile?.name ?: "本地音乐",
+                        path = path,
+                        lrcPath = findLrc(path),
+                        durationMs = durationMs,
+                        album = album
+                    )
+                )
+            }
         }
         return songs
     }
 
-    private fun scanDocumentTrees(): List<Song> {
+    private fun scanDocumentTrees(meta: ScanMetaCache): List<Song> {
         val songs = mutableListOf<Song>()
         var id = 10_000_000L
         for (uriStr in treeUris) {
             val root = DocumentFile.fromTreeUri(context, Uri.parse(uriStr)) ?: continue
-            walkDocumentFile(root, songs) { id++ }
+            walkDocumentFile(root, songs, { id++ }, meta)
         }
         return songs
     }
@@ -144,10 +190,11 @@ class MusicScanner(
     private fun walkDocumentFile(
         file: DocumentFile,
         out: MutableList<Song>,
-        nextId: () -> Long
+        nextId: () -> Long,
+        meta: ScanMetaCache,
     ) {
         if (file.isDirectory) {
-            file.listFiles().forEach { walkDocumentFile(it, out, nextId) }
+            file.listFiles().forEach { walkDocumentFile(it, out, nextId, meta) }
             return
         }
         val name = file.name ?: return
@@ -155,7 +202,12 @@ class MusicScanner(
         val uri = file.uri.toString()
         val id = nextId()
         val title = name.substringBeforeLast('.')
-        val (durationMs, album) = readMetadata(uri)
+        val size = runCatching { file.length() }.getOrDefault(0L)
+        val mtime = runCatching { file.lastModified() }.getOrDefault(0L)
+        val cached = meta.lookup(uri, size, mtime)
+        val (durationMs, album) = cached ?: readMetadata(uri).also {
+            meta.put(uri, size, mtime, it.first, it.second)
+        }
         out.add(
             Song(
                 id = id,

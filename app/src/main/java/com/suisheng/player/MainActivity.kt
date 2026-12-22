@@ -2,7 +2,10 @@ package com.suisheng.player
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -131,6 +134,9 @@ class MainActivity : AppCompatActivity(), MainHost {
     private var pendingDeleteSong: Song? = null
     private var pendingDeleteLyric = false
     private var pendingDeleteCallback: ((Boolean) -> Unit)? = null
+
+    /** 扫描因存储未就绪被跳过时登记：卷挂上来自动补扫一次（6.3.1）。 */
+    private var storageMountReceiver: BroadcastReceiver? = null
 
     private val deleteConsent = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -570,21 +576,41 @@ class MainActivity : AppCompatActivity(), MainHost {
         // failure must degrade to "no songs", never to a crash on launch.
         drawer.setScanning(true)
         lifecycleScope.launch {
-            val musicCount = runCatching {
+            val outcome = runCatching {
                 withContext(Dispatchers.IO) {
-                    val scanned = PlaybackBootstrap.scanMusicLibrary(this@MainActivity, settings)
-                    // 原始结果先落 raw，再派生出可见列表；顺序不能反，
-                    // 否则下次重算过滤时只能在「已过滤」的列表上做减法。
-                    rawMusicSongs = scanned
-                    musicSongs = LibraryGrouper.visibleSongs(scanned, hiddenFolders.hiddenDirs())
-                    // 回报的是**可见**曲目数而不是扫描命中数：紧跟着的 Toast 和抽屉计数
-                    // 都读这个口径，两个数字不一致会让用户以为扫描漏歌了。
-                    musicSongs.size
+                    PlaybackBootstrap.scanMusicLibrary(this@MainActivity, settings)
                 }
-            }.getOrElse {
-                android.util.Log.e("MainActivity", "scan failed", it)
-                0
+            }.getOrNull()
+            if (outcome == null) {
+                android.util.Log.e("MainActivity", "scan failed")
+                drawer.setScanning(false)
+                runCatching { onDone?.invoke(0) }
+                    .onFailure { android.util.Log.w("MainActivity", "scan callback failed", it) }
+                return@launch
             }
+            if (!outcome.complete) {
+                // 6.3.1：配置的存储卷（典型是 U 盘）还没挂载完 —— 扫出来的只是残缺快照。
+                // 保留现有缓存列表与页面，不用残缺结果覆盖曲库/缓存/播放记录；
+                // 挂载广播到了再自动补扫一次。
+                drawer.setScanning(false)
+                scheduleScanWhenStorageReady()
+                if (onDone != null) {
+                    runCatching {
+                        Toast.makeText(this@MainActivity, R.string.scan_storage_pending, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                runCatching { onDone?.invoke(0) }
+                    .onFailure { android.util.Log.w("MainActivity", "scan callback failed", it) }
+                return@launch
+            }
+            val scanned = outcome.songs
+            // 原始结果先落 raw，再派生出可见列表；顺序不能反，
+            // 否则下次重算过滤时只能在「已过滤」的列表上做减法。
+            rawMusicSongs = scanned
+            musicSongs = LibraryGrouper.visibleSongs(scanned, hiddenFolders.hiddenDirs())
+            // 回报的是**可见**曲目数而不是扫描命中数：紧跟着的 Toast 和抽屉计数
+            // 都读这个口径，两个数字不一致会让用户以为扫描漏歌了。
+            val musicCount = musicSongs.size
             runCatching {
                 // 扫描结果只更新曲库（rawMusicSongs / musicSongs / 抽屉 / 当前页）；
                 // **绝不改写 PlaybackStateHolder 的播放队列** —— 扫描不改变正在放的队列，
@@ -592,7 +618,12 @@ class MainActivity : AppCompatActivity(), MainHost {
                 // 重置成曲库第一首，正在播的歌若不在新曲库里（在线歌 / 已移除曲目等），
                 // 播放页标题就会一直停在第一首（`design/25 §2`）。
                 refreshCurrentLibraryPage()
-                if (!PlaybackStateHolder.isPlaying) {
+                // 6.3.1：续播已发出/已在缓冲（resuming）或用户刚按了暂停（userPaused）时不再抢播；
+                // 扫描后恢复也不会再清空上次记录（未就绪/暂未收录时只是跳过）。
+                if (!PlaybackStateHolder.isPlaying &&
+                    !PlaybackStateHolder.resuming &&
+                    !PlaybackStateHolder.userPaused
+                ) {
                     val library = settings.lastActiveLibrary
                     val resumeList = resolveResumeList(library)
                     if (resumeList.isNotEmpty()) {
@@ -610,6 +641,38 @@ class MainActivity : AppCompatActivity(), MainHost {
             runCatching { onDone?.invoke(musicCount) }
                 .onFailure { android.util.Log.w("MainActivity", "scan callback failed", it) }
         }
+    }
+
+    /** 存储未就绪导致扫描被跳过时，监听挂载广播，卷就绪后自动补扫一次。 */
+    private fun scheduleScanWhenStorageReady() {
+        if (storageMountReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                unregisterStorageMountReceiver()
+                binding.root.postDelayed({
+                    if (!isFinishing && !isDestroyed) scanMusic(null)
+                }, MOUNT_SCAN_DELAY_MS)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addDataScheme("file")
+        }
+        val ok = runCatching {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.isSuccess
+        if (ok) storageMountReceiver = receiver
+    }
+
+    private fun unregisterStorageMountReceiver() {
+        val receiver = storageMountReceiver ?: return
+        storageMountReceiver = null
+        runCatching { unregisterReceiver(receiver) }
+    }
+
+    override fun onDestroy() {
+        unregisterStorageMountReceiver()
+        super.onDestroy()
     }
 
     override fun allSongs(): List<Song> = musicSongs
@@ -785,5 +848,8 @@ class MainActivity : AppCompatActivity(), MainHost {
 
         /** 竖屏抽屉宽与屏宽的比例上限（屏宽 < 360dp 时生效）。 */
         const val PORTRAIT_DRAWER_RATIO = 0.84f
+
+        /** 收到挂载广播后略等一会儿再补扫（部分车机挂载事件与目录可见之间有几帧延迟）。 */
+        const val MOUNT_SCAN_DELAY_MS = 800L
     }
 }

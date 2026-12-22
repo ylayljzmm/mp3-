@@ -165,6 +165,7 @@
     <string name="theme_reset_cancel">取消</string>
     <string name="theme_entry_summary">强调色、明暗模式、播放页配色</string>
     <string name="scan_done">扫描完成，共 %d 首</string>
+    <string name="scan_storage_pending">存储还没有准备好，挂载后会自动扫描</string>
     <string name="scanning">正在扫描…</string>
     <string name="byd_tips">比亚迪车机：请开启「显示在其他应用上层」，并将本应用加入极速模式白名单。方向盘切歌时请保持本应用在播放；系统自带音乐无法通过 App 禁用，可在车机应用管理里关闭其自启动。</string>
     <string name="has_lrc">歌词</string>

@@ -8,13 +8,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.suisheng.player.data.PlaybackBootstrap
 import com.suisheng.player.data.PlaylistCache
 import com.suisheng.player.data.SettingsRepository
+import com.suisheng.player.data.StorageReadiness
 import com.suisheng.player.model.LibraryKind
+import com.suisheng.player.model.Song
 import com.suisheng.player.playback.PlaybackStateHolder
-import com.suisheng.player.playback.QueueIndexPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +26,15 @@ import kotlinx.coroutines.withContext
 
 /**
  * Best-effort "resume where you left off" after the head unit powers on.
+ *
+ * 6.3.1：车机上歌曲常在 U 盘里，开机后卷的挂载时间不可预测（十几秒到几十秒）。
+ * 旧实现只等 4s + 5s 两次就放弃，且一开始读不到文件就把「上次播放」记录清空。
+ * 现在改为：
+ * - 先把 App 按设置照常打开（不再等续播结束才开界面）；
+ * - 前台服务在后台最多等 [RESUME_TIMEOUT_MS]（90s），每 [POLL_INTERVAL_MS] 检查一次
+ *   上次那首所在的存储卷是否挂载且文件可读；
+ * - 就绪后发一次起播指令即停（以「指令已发出」为准，不再要求 1.5s 内真的出声）；
+ * - 超时仍不可读：原样保留上次记录，直接结束，下次打开 App 或挂载后仍可恢复。
  *
  * Hard rule for this class: it must never be the reason the app crashes. Every step is
  * failure-tolerant, the foreground notification is entered defensively (Android 12+
@@ -59,52 +70,62 @@ class BootResumeService : Service() {
     }
 
     private suspend fun runBootWork() {
-        // Do not fight the user: if playback already started (the app was opened first,
-        // or a media key was pressed) there is nothing to resume.
-        // The old code waited a fixed 5 s and then grabbed the audio route. On a cold
-        // head-unit boot that window is unpredictable, so retry with backoff instead of
-        // betting everything on one attempt — but keep the total short, because the
-        // "open the app automatically" step waits behind this loop.
-        resumeLoop@ for (wait in WAITS_MS) {
-            delay(wait)
-            if (PlaybackStateHolder.isPlaying) break@resumeLoop
-            if (attemptResume()) break@resumeLoop
-        }
-
+        // 先照常打开 App / 回桌面，不再把界面压在这里等续播结束
         if (settings.bootOpenApp) launchMainActivity()
         if (settings.bootReturnHome && settings.bootAutoStart) {
             delay(1200)
             returnToHome()
         }
+
+        if (PlaybackStateHolder.isPlaying) return
+        if (!settings.autoResumePlayback) return
+        waitAndResume(RESUME_TIMEOUT_MS)
     }
 
-    private suspend fun attemptResume(): Boolean {
-        if (!settings.autoResumePlayback) return false
-
+    /**
+     * 等到「上次那首所在存储卷已就绪且文件可读」后再续播，最多等 [timeoutMs]。
+     *
+     * @return true 表示已把起播指令发出去（或别处已经在播/续播中）。
+     */
+    private suspend fun waitAndResume(timeoutMs: Long): Boolean {
         val library = settings.lastActiveLibrary
-        val songs = withContext(Dispatchers.IO) {
-            when (library) {
-                LibraryKind.MUSIC -> {
-                    PlaybackBootstrap.loadCachedMusic(this@BootResumeService).ifEmpty {
-                        PlaybackBootstrap.scanMusicLibrary(this@BootResumeService, settings)
-                    }
-                }
-                else -> PlaylistCache.loadQueue(this@BootResumeService, library)
-            }
-        }
-        if (songs.isEmpty()) return false
+        val targetPath = settings.lastSongPath(library) ?: return false
+        val readiness = StorageReadiness()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var songs: List<Song>? = null
 
-        PlaybackStateHolder.setActiveLibrary(library)
-        // 按上次播放的曲目取索引，别用默认 0：服务接管前的那一瞬界面会读 holder，
-        // 用 0 会先显示队列第一首，再被下一帧纠正成上次那首（闪一下第一首）。
-        val resumeIndex = QueueIndexPolicy.indexForPath(songs, settings.lastSongPath(library))
-        PlaybackStateHolder.setPlaylist(songs, resumeIndex, library)
-        PlaybackBootstrap.resumeIfNeeded(this@BootResumeService, songs, settings, library)
-        // resumeIfNeeded dispatches asynchronously; give it a moment before deciding it
-        // failed, otherwise the retry loop would start a second overlapping session.
-        delay(RESUME_SETTLE_MS)
-        return PlaybackStateHolder.isPlaying
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (PlaybackStateHolder.isPlaying || PlaybackStateHolder.resuming) return true
+            if (readiness.songPathReady(targetPath)) {
+                val list = songs ?: loadResumeSongs(library, targetPath).also { songs = it }
+                val index = list.indexOfFirst { it.path == targetPath }
+                if (index < 0) {
+                    // 存储已就绪（必要时已完整扫描过）仍没有这首：不再空等，也不清记录
+                    return false
+                }
+                PlaybackStateHolder.setActiveLibrary(library)
+                // 按上次播放的曲目取索引，别用默认 0：服务接管前的那一瞬界面会读 holder
+                PlaybackStateHolder.setPlaylist(list, index, library)
+                if (PlaybackBootstrap.resumeIfNeeded(this, list, settings, library)) return true
+            }
+            delay(POLL_INTERVAL_MS)
+        }
+        return false
     }
+
+    /**
+     * 优先用缓存曲库（开机即可秒读）；缓存里没有上次那首时，才等存储就绪后做一次完整扫描。
+     */
+    private suspend fun loadResumeSongs(library: LibraryKind, targetPath: String): List<Song> =
+        withContext(Dispatchers.IO) {
+            if (library != LibraryKind.MUSIC) {
+                return@withContext PlaylistCache.loadQueue(this@BootResumeService, library)
+            }
+            val cached = PlaybackBootstrap.loadCachedMusic(this@BootResumeService)
+            if (cached.any { it.path == targetPath }) return@withContext cached
+            val scan = PlaybackBootstrap.scanMusicLibrary(this@BootResumeService, settings)
+            if (scan.complete && scan.songs.any { it.path == targetPath }) scan.songs else cached
+        }
 
     private fun launchMainActivity() {
         // Android 10+ blocks background activity starts; this is expected to be a no-op
@@ -204,8 +225,9 @@ class BootResumeService : Service() {
         private const val CHANNEL_ID = "boot_resume"
         private const val NOTIFICATION_ID = 1002
 
-        /** Backoff between resume attempts, measured from the previous attempt. */
-        private val WAITS_MS = longArrayOf(4_000L, 5_000L)
-        private const val RESUME_SETTLE_MS = 1_500L
+        /** 等 U 盘等存储就绪的最长时间。 */
+        private const val RESUME_TIMEOUT_MS = 90_000L
+        /** 检查存储是否就绪的间隔：只读 prefs + stat 目标卷，开销很小。 */
+        private const val POLL_INTERVAL_MS = 1_000L
     }
 }

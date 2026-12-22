@@ -46,6 +46,23 @@ object PlaybackStateHolder {
     var activeLibrary: LibraryKind = LibraryKind.MUSIC
         private set
 
+    /**
+     * 续播指令已发出、还没真正出声（6.3.1）。
+     *
+     * U 盘上的曲目 prepare 可能要好几秒，这段时间 `isPlaying` 还是 false；用它挡掉
+     * 「启动服务 + 主界面扫描完成」两边各发一次 ACTION_PLAY_INDEX 的重复起播。
+     */
+    var resuming: Boolean = false
+        private set
+
+    /**
+     * 用户本会话主动暂停过（6.3.1）。
+     *
+     * 扫描完成、挂载补齐这类后台事件不能在用户刚按下暂停后又把音乐顶起来。
+     */
+    var userPaused: Boolean = false
+        private set
+
     var coverReloadState: CoverReloadState = CoverReloadState.IDLE
         private set
 
@@ -141,6 +158,14 @@ object PlaybackStateHolder {
 
     fun setActiveLibrary(library: LibraryKind) {
         activeLibrary = library
+    }
+
+    fun setResuming(value: Boolean) {
+        resuming = value
+    }
+
+    fun setUserPaused(value: Boolean) {
+        userPaused = value
     }
 
     /**
