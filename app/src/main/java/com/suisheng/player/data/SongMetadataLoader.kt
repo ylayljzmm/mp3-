@@ -45,9 +45,7 @@ class SongMetadataLoader(
 
         if (!forceOnline) {
             LyricFileStore.readDocument(context, song)?.let { document ->
-                val path = song.lrcPath
-                    ?: LyricFileStore.resolveDocumentPath(context, song)
-                    ?: LyricFileStore.resolveSidecarPath(context, song)
+                val path = LyricFileStore.resolveExistingDocumentPath(context, song)
                 return LyricLoadResult(document.lines, path, document)
             }
             LyricFileStore.migrateLegacyCache(context, song, cacheDir)?.let { savedPath ->
@@ -164,13 +162,17 @@ class SongMetadataLoader(
     /**
      * 切歌首载时的自动匹配。
      *
-     * 门槛见 [SongMatchPolicy.meetsAutoAdopt]：**过门槛之前一个字节都不写**；
-     * 过不了门槛就把候选交回面板 —— 「拿不准就问你一句，绝不偷偷换一版错的」。
+     * 6.2 口径：不再「拿不准就弹面板问」，而是按 [SongMatchPolicy.autoAdoptableIndices]
+     * 选出的候选（标题像、不带多余变体词，按分数从高到低）逐个取词，取到带时间轴的就
+     * 直接落盘采用、立刻显示歌词。**所有候选都不合口径 / 取不到词时一个字节都不写**，
+     * 只把候选暂存交回播放页，等用户自己从右上角「歌词与匹配」里换一版。
      * 无候选时记 24h 退避（[AutoMatchResult.Backoff]），期间不再发请求。
      */
     fun autoMatch(song: Song, nowMs: Long = System.currentTimeMillis()): AutoMatchResult {
         val state = matchStore.state(song)
         if (state.mode == MatchMode.INSTRUMENTAL) return AutoMatchResult.Instrumental
+        // 人工选过一版（CONFIRMED）：不自动换词（调用方在没本地词时也会先看 mode，不会走到这）
+        if (state.mode == MatchMode.CONFIRMED) return AutoMatchResult.NeedConfirm(emptyList())
         if (!settings.onlineLyricsEnabled) return AutoMatchResult.OnlineDisabled
         if (state.isAutoBackoff(nowMs)) return AutoMatchResult.Backoff
 
@@ -185,12 +187,12 @@ class SongMetadataLoader(
             return AutoMatchResult.NoCandidate
         }
 
-        for (c in candidates) {
-            if (!SongMatchPolicy.meetsAutoAdopt(query, MatchMeta(c.title, c.artist, c.durationSec))) continue
+        val order = SongMatchPolicy.autoAdoptableIndices(query, candidates.map { it.title })
+        for (index in order) {
+            val c = candidates[index]
             val fetched = c.fetch() as? CandidateFetch.Doc ?: continue
             if (!fetched.timed || fetched.document.lines.isEmpty()) continue
-            // 落盘失败（目录不可写 / SAF 授权丢了）时不谎报成功：退回「让用户点一下」，
-            // 用户点「用这一版」时会再走一次落盘并拿到 IO_FAILED 这个具体原因。
+            // 落盘失败（磁盘满等极端情况）时不谎报成功：退回让用户自己点一版重试
             val saved = LyricFileStore.saveDocument(context, song, fetched.document)
                 ?: return AutoMatchResult.NeedConfirm(candidates)
             matchStore.markAutoAdopted(song, c, nowMs)
@@ -199,7 +201,7 @@ class SongMetadataLoader(
                 c,
             )
         }
-        // 有候选但一条都不过门槛：清掉 24h 退避位，**不写任何歌词**。
+        // 有候选但都不合口径 / 都取不到带时间轴的词：清掉 24h 退避位，**不写任何歌词**。
         matchStore.markPending(song, nowMs)
         return AutoMatchResult.NeedConfirm(candidates)
     }

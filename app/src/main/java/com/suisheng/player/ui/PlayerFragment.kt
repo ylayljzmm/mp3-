@@ -281,7 +281,9 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         }
         // 5.8.0（需求 4）：歌词调节的常驻入口。以前只能从「更多 → 歌词调节」进，
         // 听歌时觉得对不上要先点两下才摸到滑杆，这里直接放到顶栏。
-        binding.btnLyricTune.setOnClickListener { openLyricAdjustPanel() }
+        // 6.2：顶栏右侧的调节图标改为「歌词与匹配」二级目录（重新匹配 / 换一版 /
+        // 搜别的版本 / 纯音乐 / 歌词时间与显示都在里面），菜单本身不再直开调节面板。
+        binding.btnLyricTune.setOnClickListener { openSongMatchPanel() }
         binding.btnMore.setOnClickListener { openMorePanel() }
     }
 
@@ -742,7 +744,7 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         binding.scrollLyricView.hintPosition(effective)
     }
 
-    /** 点提示条 / 点无歌词时的歌词区：纯音乐标记是「点此撤销」，其余都是开面板。 */
+    /** 点提示条 / 点无歌词时的歌词区：纯音乐标记是「点此撤销」，其余都是开「歌词与匹配」。 */
     private fun handleLyricNoticeTap() {
         if (PlaybackStateHolder.lyricMatchStatus.phase == LyricMatchPhase.INSTRUMENTAL) {
             sendMatchAction(MusicPlaybackService.ACTION_MATCH_INSTRUMENTAL, value = 0)
@@ -752,7 +754,7 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
     }
 
     /**
-     * 三条入口的同一落点：更多 › 歌曲匹配 / 无歌词点歌词区 / 待确认提示条。
+     * 「歌词与匹配」二级目录的入口：顶栏右侧调节图标 / 无歌词点歌词区 / 提示条。
      *
      * 打开时按状态决定要不要顺手搜一次：没有结论、没候选、联网关着、状态还是上一首的、
      * 或者候选集是空的 —— 都意味着面板里没有东西可点。
@@ -804,8 +806,9 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
     /**
      * 提示条文案（`null` = 收起）。
      *
-     * 有歌词时只有「待确认」这一种会提示：其余情况（没找到 / 纯音乐 / 正在找）在
-     * 已经有词可听时都是噪音 —— 词已经在屏幕上了，提示条只会盖住它。
+     * 有歌词时一律不提示：好词已经在屏幕上了，任何提示条只会盖住它。
+     * 6.2 起「有候选但都不合口径」也不再自动弹面板，只在没词时用提示条告知一声，
+     * 点提示条才打开「歌词与匹配」二级目录。
      */
     private fun buildLyricNotice(): LyricNotice? {
         val status = PlaybackStateHolder.lyricMatchStatus
@@ -821,6 +824,8 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
                 if (!hasLyrics) LyricNotice(getString(R.string.lyric_notice_none)) else null
             LyricMatchPhase.INSTRUMENTAL ->
                 if (!hasLyrics) LyricNotice(getString(R.string.lyric_notice_instrumental)) else null
+            LyricMatchPhase.CONFIRMED ->
+                if (!hasLyrics) LyricNotice(getString(R.string.lyric_notice_confirmed_missing)) else null
             LyricMatchPhase.SEARCHING ->
                 if (!hasLyrics) {
                     LyricNotice(getString(R.string.lyric_notice_searching), clickable = false)
@@ -866,10 +871,19 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
                 )
             }
         },
+        onRematch = {
+            // 清掉人工 / 纯音乐记录后立刻重跑自动流（不删已落盘的歌词文件）
+            sendMatchAction(MusicPlaybackService.ACTION_MATCH_CLEAR)
+        },
         onSearchOther = {
             // 先收起面板再弹既有的「搜歌词」对话框：两个 Dialog 叠着会互相盖住
             dismissMatchPanel()
             showLyricSearchDialog()
+        },
+        onAdjust = {
+            // 歌词时间与显示（偏移 / 译文 / 注音 / 逐字 / 来源）收在二级目录里按需打开
+            dismissMatchPanel()
+            openLyricAdjustPanel()
         },
         onToggleInstrumental = {
             val instrumental =
@@ -879,7 +893,6 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
                 value = if (instrumental) 0 else 1,
             )
         },
-        onClearMatch = { sendMatchAction(MusicPlaybackService.ACTION_MATCH_CLEAR) },
     )
 
     /** 把广播状态翻成面板的一帧输入（平台名在这里经渠道注册表翻成本地化字符串）。 */
@@ -925,12 +938,21 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
         return abs(candidateDurationSec - (localMs / 1000L).toInt())
     }
 
-    /** 「当前歌词：晴天 · 平台名」；两边都空就返回 null（面板显示「当前歌词：无」）。 */
+    /**
+     * 面板第一行「当前歌词：…」。
+     *
+     * 有歌词在屏上时一定给一句话：人工选过的版本来自身的标题+平台；
+     * 自动匹配 / 本地文件来的没有 `currentTitle`，就按文档里记的来源渠道翻平台名，
+     * 什么都没有（本地自带 `.lrc` 等）显示「本机文件」。真的没歌词才返回 null。
+     */
     private fun currentLyricLabel(ctx: Context, status: LyricMatchStatus): String? {
+        if (PlaybackStateHolder.lrcLines.isEmpty()) return null
+        val doc = PlaybackStateHolder.lyricDocument
         val title = status.currentTitle?.takeIf { it.isNotBlank() }
-        val provider = providerLabel(ctx, status.currentProviderId).takeIf { it.isNotBlank() }
+        val provider = providerLabel(ctx, status.currentProviderId)
+            .ifBlank { providerLabel(ctx, doc?.sourceProviderId) }
+            .ifBlank { ctx.getString(R.string.lyric_match_source_local) }
         val inner = listOfNotNull(title, provider).joinToString(" · ")
-        if (inner.isBlank()) return null
         return ctx.getString(R.string.song_match_current, inner)
     }
 
@@ -1234,8 +1256,6 @@ class PlayerFragment : Fragment(), PlaybackStateHolder.Listener, PageBackHandler
             // 就会永久禁用这个功能；isCoverReloadBusy() 带过期判定，超时自动恢复。
             reloadCoverEnabled = !PlaybackStateHolder.isCoverReloadBusy(),
             onReloadCover = ::reloadCurrentCover,
-            // 6.0 第 6 项：歌词匹配（与「无歌词点歌词区」「待确认提示条」同一落点）
-            onSongMatch = ::openSongMatchPanel,
         )
     }
 

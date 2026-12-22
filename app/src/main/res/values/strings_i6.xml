@@ -59,7 +59,7 @@
     <string name="lyric_source_word_level">逐字优先</string>
     <string name="lyric_adjust_tab_sync">同步</string>
     <string name="lyric_adjust_tab_source">来源</string>
-    <string name="lyric_tune_button">调</string>
+    <string name="lyric_tune_button">歌词与匹配</string>
 
     <!-- 前奏 / 间奏提示 -->
 </resources>

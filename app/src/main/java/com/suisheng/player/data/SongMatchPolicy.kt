@@ -142,6 +142,27 @@ object SongMatchPolicy {
     }
 
     /**
+     * 6.2 自动采用口径（取代 [meetsAutoAdopt] 作为自动流的上车判断）。
+     *
+     * 自动流改为「默认用最优，但绝不拿明显错的版本」：标题必须像（≥3），且不带用户原曲
+     * 没有的变体词（伴奏 / DJ / 翻唱 / Live …）。歌手、时长只参与 [score] 排序，
+     * 不再因为歌手写法差异（如「周杰伦 / Jay Chou」）或缺时长把一首能用的候选挡在门外。
+     */
+    fun isAutoPreferred(query: MatchQuery, candidateTitle: String): Boolean =
+        titleMatches(query.title, candidateTitle) &&
+            !hasUnexpectedVariantMarker(candidateTitle, query.title)
+
+    /**
+     * 自动流按分数顺序逐个试词时，可以尝试的候选下标。
+     *
+     * - 先只用标题像的；
+     * - 其中只要有一条不带多余变体词，就只在这些干净的版本里挑（杜绝自动上伴奏/DJ 版）；
+     * - **全部候选都带多余变体词时返回空**：宁可不显示歌词，也不自动换错版。
+     */
+    fun autoAdoptableIndices(query: MatchQuery, candidateTitles: List<String>): List<Int> =
+        candidateTitles.indices.filter { isAutoPreferred(query, candidateTitles[it]) }
+
+    /**
      * 自动采用门槛：四项全满足才允许「一个字都不问就换词」。
      *
      * ① 标题像（≥3）且很像（≥7）；② 本地有歌手名时歌手也得对得上；

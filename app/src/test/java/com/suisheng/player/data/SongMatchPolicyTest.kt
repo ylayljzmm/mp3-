@@ -182,4 +182,29 @@ class SongMatchPolicyTest {
         val live = MatchQuery(title = "晴天 (Live)", artist = "周杰伦", durationMs = 269_000L)
         assertTrue(SongMatchPolicy.meetsAutoAdopt(live, MatchMeta("晴天 (Live)", "周杰伦", 269)))
     }
+
+    // ---------------------------------------------------------------- 6.2 自动采用口径（默认用最优，绝不拿明显错的版本）
+
+    @Test
+    fun `自动流候选下标只留标题像且不带多余变体词的`() {
+        val query = MatchQuery(title = "晴天", artist = "周杰伦", durationMs = 269_000L)
+        val titles = listOf("晴天 (Live)", "晴天", "晴天娃娃", "大雨", "晴天[伴奏]")
+        assertEquals(listOf(1, 2), SongMatchPolicy.autoAdoptableIndices(query, titles))
+    }
+
+    @Test
+    fun `全部候选都带多余变体词时自动流没有可尝试项`() {
+        val query = MatchQuery(title = "晴天", artist = "周杰伦", durationMs = 269_000L)
+        assertEquals(
+            emptyList<Int>(),
+            SongMatchPolicy.autoAdoptableIndices(query, listOf("晴天 (Live)", "晴天 (伴奏)")),
+        )
+    }
+
+    @Test
+    fun `原曲本身带变体词时同版本还是首选`() {
+        val query = MatchQuery(title = "晴天 (Live)", artist = "周杰伦", durationMs = 269_000L)
+        assertTrue(SongMatchPolicy.isAutoPreferred(query, "晴天 (Live)"))
+        assertFalse(SongMatchPolicy.isAutoPreferred(query, "晴天 (伴奏)"))
+    }
 }

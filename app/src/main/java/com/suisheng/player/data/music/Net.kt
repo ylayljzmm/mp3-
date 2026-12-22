@@ -43,6 +43,51 @@ internal object Net {
 
     fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
+    /**
+     * 拉取二进制（封面图等），超过 [maxBytes] 直接放弃，防异常大响应把内存吃光。
+     *
+     * 不抛异常：任何失败返回 null。
+     */
+    fun getBytes(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = 8_000,
+        readTimeoutMs: Int = 12_000,
+        maxBytes: Int = 4 * 1024 * 1024,
+    ): ByteArray? {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", UA)
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            if (connection.responseCode !in 200..299) return null
+            val length = connection.contentLengthLong
+            if (length > maxBytes) return null
+            connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return null
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
     private fun request(
         method: String,
         url: String,

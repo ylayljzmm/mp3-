@@ -586,9 +586,11 @@ class MainActivity : AppCompatActivity(), MainHost {
                 0
             }
             runCatching {
-                if (PlaybackStateHolder.activeLibrary == LibraryKind.MUSIC && musicSongs.isNotEmpty()) {
-                    PlaybackStateHolder.setPlaylist(musicSongs, library = LibraryKind.MUSIC)
-                }
+                // 扫描结果只更新曲库（rawMusicSongs / musicSongs / 抽屉 / 当前页）；
+                // **绝不改写 PlaybackStateHolder 的播放队列** —— 扫描不改变正在放的队列，
+                // 旧实现在这里 setPlaylist(musicSongs, startIndex = 0) 会把队列和当前索引
+                // 重置成曲库第一首，正在播的歌若不在新曲库里（在线歌 / 已移除曲目等），
+                // 播放页标题就会一直停在第一首（`design/25 §2`）。
                 refreshCurrentLibraryPage()
                 if (!PlaybackStateHolder.isPlaying) {
                     val library = settings.lastActiveLibrary

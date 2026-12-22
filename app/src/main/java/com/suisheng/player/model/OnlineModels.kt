@@ -17,7 +17,32 @@ data class OnlinePlaylistSummary(
     val coverUrl: String?,
     val trackCount: Int,
     val playCount: Long,
-    val subscribedCount: Long
+    val subscribedCount: Long,
+    /** 创建者昵称（平台歌单列表会带，搜索 / 详情里可能没有）。 */
+    val creator: String? = null,
+)
+
+/** 在线榜单（网易云榜单列表）。 */
+data class OnlineChart(
+    val id: String,
+    val name: String,
+    val coverUrl: String?,
+    val updateFrequency: String,
+    val description: String,
+    val trackCount: Int = 0,
+    val playCount: Long = 0L,
+)
+
+/** 歌单分类（网易云分类目录里的一项，如「流行」「怀旧」）。 */
+data class OnlinePlaylistCategory(
+    val name: String,
+    val count: Int = 0,
+)
+
+/** 登录平台账号下的歌单：自己创建的 / 收藏的。 */
+data class PlatformPlaylistGroups(
+    val created: List<OnlinePlaylistSummary>,
+    val subscribed: List<OnlinePlaylistSummary>,
 )
 
 data class PlaylistLoadResult(

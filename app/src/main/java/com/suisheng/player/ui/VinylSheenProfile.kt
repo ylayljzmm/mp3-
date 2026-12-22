@@ -8,8 +8,8 @@ import kotlin.math.cos
  * ## 视觉逻辑
  *
  * 盘面是纯黑底，沟槽纹理由径向剖面叠在底上，三层观感：
- *  ① 内圈 f<0.50：沟槽是**白色**（RGB 209–245）但 alpha 很低（9–42）——
- *     半透明白线叠在纯黑盘面上 → 细灰纹；
+ *  ① 内圈 f<0.50：沟槽是**银灰细纹**（灰度 210–220，封顶不超 225）但 alpha 较低（12–48）——
+ *     半透明银灰线叠在纯黑盘面上 → 细灰纹，比纯白柔和、不发粉；
  *  ② f=0.55 / f=0.63：**不透明纯黑环**，作用是在视觉上把内圈和外圈**切开**；
  *  ③ f>0.64：沟槽变成**深灰**（RGB 14–37）但 alpha 很高（66–216）——
  *     读起来是更实更沉的深色沟槽。
@@ -39,16 +39,16 @@ object VinylSheenProfile {
      * gray 是灰度值（R=G=B），alpha 是半透明度。两条黑环的 alpha 分别是 255 / 254。
      */
     private val PLATE: Array<FloatArray> = arrayOf(
-        floatArrayOf(0.00f, 245f, 9f),
-        floatArrayOf(0.06f, 245f, 10f),
-        floatArrayOf(0.10f, 245f, 12f),
-        floatArrayOf(0.16f, 245f, 22f),
-        floatArrayOf(0.22f, 245f, 31f),
-        floatArrayOf(0.30f, 243f, 42f),
-        floatArrayOf(0.36f, 236f, 41f),
-        floatArrayOf(0.42f, 218f, 33f),
-        floatArrayOf(0.46f, 200f, 27f),
-        floatArrayOf(0.50f, 120f, 38f),
+        floatArrayOf(0.00f, 215f, 12f),
+        floatArrayOf(0.06f, 215f, 13f),
+        floatArrayOf(0.10f, 215f, 15f),
+        floatArrayOf(0.16f, 215f, 25f),
+        floatArrayOf(0.22f, 215f, 35f),
+        floatArrayOf(0.30f, 214f, 48f),
+        floatArrayOf(0.36f, 208f, 46f),
+        floatArrayOf(0.42f, 198f, 38f),
+        floatArrayOf(0.46f, 186f, 31f),
+        floatArrayOf(0.50f, 120f, 40f),
         // 封面外侧的压边：不算白，但也不是黑，106 这个 alpha 是用来压住封面锯齿的
         floatArrayOf(0.52f, 18f, 106f),
         // ① 不透明纯黑分隔环

@@ -31,8 +31,8 @@ import com.suisheng.player.data.AutoMatchResult
 import com.suisheng.player.data.CandidateFetch
 import com.suisheng.player.data.EqSettings
 import com.suisheng.player.data.LyricCandidate
-import com.suisheng.player.data.MatchMeta
 import com.suisheng.player.data.MatchQuery
+import com.suisheng.player.data.OnlineLibraryStore
 import com.suisheng.player.data.OnlineMusicApi
 import com.suisheng.player.data.PerSongLyricPrefs
 import com.suisheng.player.data.PlaylistCache
@@ -888,6 +888,15 @@ class MusicPlaybackService : MediaSessionService() {
 
     private fun loadMetadataAsync(song: Song) {
         metadataScope.launch {
+            // 6.2：在线歌曲的「最近播放」在这里统一记账（无论从在线列表、队列还是自动下一首切到），
+            // 去重前置、最多 100 条；本地歌曲不记（本地有自己的最近播放口径）。
+            if (MediaPath.parseOnline(song.path) != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        OnlineLibraryStore(applicationContext).rememberRecentSong(song, onlineMusicApi)
+                    }
+                }
+            }
             val cover = metadataLoader.loadCover(song)
             if (playlist.getOrNull(currentIndex)?.path == song.path && cover != null) {
                 withContext(Dispatchers.Main) {
@@ -921,7 +930,16 @@ class MusicPlaybackService : MediaSessionService() {
                         PlaybackStateHolder.setLyricMatchStatus(matchStatusOf(song, state))
                     }
                 } else {
-                    applyAutoMatchResult(song, metadataLoader.autoMatch(song))
+                    // 人工选过某一版（CONFIRMED）后不再自动覆盖：本地没词也不自动换回别的版本，
+                    // 保留「已选定」状态，用户可到右上角「歌词与匹配」里手动换一版/重新匹配。
+                    val matchState = metadataLoader.matchState(song)
+                    if (matchState.mode == MatchMode.CONFIRMED) {
+                        withContext(Dispatchers.Main) {
+                            PlaybackStateHolder.setLyricMatchStatus(matchStatusOf(song, matchState))
+                        }
+                    } else {
+                        applyAutoMatchResult(song, metadataLoader.autoMatch(song))
+                    }
                 }
             }
 
@@ -1049,9 +1067,7 @@ class MusicPlaybackService : MediaSessionService() {
                 durationSec = c.durationSec,
                 hasCover = c.coverUrl != null,
                 hasTimeline = null,
-                recommended = SongMatchPolicy.meetsAutoAdopt(
-                    query, MatchMeta(c.title, c.artist, c.durationSec)
-                ),
+                recommended = SongMatchPolicy.isAutoPreferred(query, c.title),
             )
         }
     }

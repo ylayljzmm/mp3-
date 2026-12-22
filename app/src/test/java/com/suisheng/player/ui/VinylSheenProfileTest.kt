@@ -59,14 +59,19 @@ class VinylSheenProfileTest {
     // ------------------------------------------------------------ ② 内圈白细纹
 
     @Test
-    fun innerGrooveIsWhiteButFaint() {
-        // 内圈（f=0.30）是「白色细纹 + 低 alpha」：灰度接近白，alpha 只有三四十
-        assertTrue(
-            "内圈沟槽灰度应 ≥240，实际 ${VinylSheenProfile.gray(0.30f)}",
-            VinylSheenProfile.gray(0.30f) >= 240f,
-        )
+    fun innerGrooveIsSilverGrayNotWhite() {
+        // 6.2：内圈细纹改成银灰（210–220，封顶不超 225），alpha 小幅提到 48 左右 ——
+        // 在纯黑底上看得清，但不再像白粉刷在盘面上。
+        val gray = VinylSheenProfile.gray(0.30f)
+        assertTrue("内圈沟槽灰度应落在 205–225，实际 $gray", gray in 205f..225f)
+        assertTrue("内圈灰度不得超过 225", gray <= 225f)
         val a = VinylSheenProfile.alpha(0.30f)
-        assertTrue("内圈 alpha 应落在 35–48，实际 $a", a in 35f..48f)
+        assertTrue("内圈 alpha 应落在 40–50，实际 $a", a in 40f..50f)
+        // 整条内圈（f<0.5）都不得回到纯白
+        for (i in 0..49) {
+            val f = i / 100f
+            assertTrue("f=$f 灰度应 ≤225", VinylSheenProfile.gray(f) <= 225f)
+        }
     }
 
     @Test

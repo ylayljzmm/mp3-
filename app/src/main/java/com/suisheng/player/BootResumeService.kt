@@ -14,6 +14,7 @@ import com.suisheng.player.data.PlaylistCache
 import com.suisheng.player.data.SettingsRepository
 import com.suisheng.player.model.LibraryKind
 import com.suisheng.player.playback.PlaybackStateHolder
+import com.suisheng.player.playback.QueueIndexPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -94,7 +95,10 @@ class BootResumeService : Service() {
         if (songs.isEmpty()) return false
 
         PlaybackStateHolder.setActiveLibrary(library)
-        PlaybackStateHolder.setPlaylist(songs, library = library)
+        // 按上次播放的曲目取索引，别用默认 0：服务接管前的那一瞬界面会读 holder，
+        // 用 0 会先显示队列第一首，再被下一帧纠正成上次那首（闪一下第一首）。
+        val resumeIndex = QueueIndexPolicy.indexForPath(songs, settings.lastSongPath(library))
+        PlaybackStateHolder.setPlaylist(songs, resumeIndex, library)
         PlaybackBootstrap.resumeIfNeeded(this@BootResumeService, songs, settings, library)
         // resumeIfNeeded dispatches asynchronously; give it a moment before deciding it
         // failed, otherwise the retry loop would start a second overlapping session.

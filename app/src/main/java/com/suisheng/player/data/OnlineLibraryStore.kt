@@ -17,6 +17,9 @@ class OnlineLibraryStore(context: Context) {
     private var userPlaylists: MutableList<UserPlaylist> = mutableListOf()
     private var playlistOnlyTracks: MutableMap<String, OnlineTrackRef> = mutableMapOf()
 
+    // 6.2：在线最近播放（≤100 首，同曲目去重前置）
+    private var recentTracks: MutableList<OnlineTrackRef> = mutableListOf()
+
     init {
         load()
     }
@@ -157,6 +160,25 @@ class OnlineLibraryStore(context: Context) {
 
     fun favoriteSongs(): List<Song> = favoriteTracks.map { MediaPath.songFromOnlineRef(it) }
 
+    // ------------------------------------------------------------------ 6.2：在线最近播放
+
+    /** 最近播放过的在线曲目（最新在前，最多 [OnlineRecentTracks.MAX] 条）。 */
+    fun recentTracks(): List<OnlineTrackRef> = recentTracks.toList()
+
+    fun recentSongs(): List<Song> = recentTracks.map { MediaPath.songFromOnlineRef(it) }
+
+    fun rememberRecentTrack(ref: OnlineTrackRef) {
+        recentTracks = OnlineRecentTracks.push(recentTracks, ref).toMutableList()
+        persist()
+    }
+
+    /** 播放在线歌曲时记录一条最近播放（播放服务在切歌时调用）。 */
+    fun rememberRecentSong(song: Song, api: OnlineMusicApi) {
+        if (MediaPath.parseOnline(song.path) == null) return
+        val ref = api.refFromSong(song) ?: return
+        rememberRecentTrack(ref)
+    }
+
     fun standaloneFavoriteSongs(): List<Song> {
         val inPlaylists = userPlaylists.flatMap { it.trackLocalIds }.toSet()
         return favoriteTracks
@@ -211,6 +233,10 @@ class OnlineLibraryStore(context: Context) {
                 ?.associateBy { it.localId }
                 ?.toMutableMap()
                 ?: mutableMapOf()
+            recentTracks = root.optJSONArray("recentTracks")?.let { parseTracks(it) }
+                ?.take(OnlineRecentTracks.MAX)
+                ?.toMutableList()
+                ?: mutableListOf()
         }
     }
 
@@ -227,6 +253,9 @@ class OnlineLibraryStore(context: Context) {
             })
             put("playlistOnlyTracks", JSONArray().apply {
                 playlistOnlyTracks.values.forEach { put(trackToJson(it)) }
+            })
+            put("recentTracks", JSONArray().apply {
+                recentTracks.forEach { put(trackToJson(it)) }
             })
         }
         runCatching { file.writeText(root.toString(2)) }

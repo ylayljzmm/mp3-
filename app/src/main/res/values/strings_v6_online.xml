@@ -80,4 +80,76 @@
     <!-- 播放服务提示 -->
     <string name="source_switch_notice">%1$s 放不了，已自动换到 %2$s 播放</string>
     <string name="account_expired_notice">%1$s 登录已失效，可到 设置 › 平台账号 重新登录</string>
+
+    <!-- 6.2：在线页二级目录（榜单 / 歌单 / 搜索 / 我的） -->
+    <string name="online_tab_charts">榜单</string>
+    <string name="online_tab_playlists">歌单</string>
+    <string name="online_tab_search">搜索</string>
+    <string name="online_tab_mine">我的</string>
+
+    <!-- 榜单与歌单页 -->
+    <string name="online_chart_meta">%1$s · %2$d 首</string>
+    <string name="online_chart_meta_plain">%1$d 首</string>
+    <string name="online_playlist_tracks">%1$d 首</string>
+    <string name="online_playlist_plays">播放 %1$s</string>
+    <string name="online_playlist_recommend">推荐</string>
+    <string name="online_playlist_category">分类</string>
+    <string name="online_load_more">加载更多</string>
+    <string name="online_loading_more">加载中…</string>
+    <string name="online_load_more_failed">加载更多失败，请稍后再试</string>
+    <string name="online_charts_failed">榜单加载失败，点此重试</string>
+    <string name="online_playlists_failed">歌单加载失败，点此重试</string>
+    <string name="online_category_failed">分类加载失败，点此重试</string>
+    <string name="online_playlists_empty">暂无歌单</string>
+
+    <!-- 搜索页 -->
+    <string name="online_search_type_songs">单曲</string>
+    <string name="online_search_type_playlists">歌单</string>
+    <string name="online_search_home_hint">输入歌名、歌手或歌单名搜索</string>
+    <string name="online_search_playlists_empty">没有找到相关歌单</string>
+
+    <!-- 我的页 -->
+    <string name="online_mine_account_logged_in">已登录：%1$s</string>
+    <string name="online_mine_account_logged_in_summary">可查看平台歌单；会员曲目登录后可直接播放</string>
+    <string name="online_mine_account_expired_title">平台账号登录已失效</string>
+    <string name="online_mine_account_expired_summary">重新登录后可查看平台歌单</string>
+    <string name="online_mine_account_login_title">未登录平台账号</string>
+    <string name="online_mine_account_login_summary">登录后可看平台歌单；本机收藏、最近播放与我的歌单照常可用</string>
+    <string name="online_mine_account_action_manage">管理账号</string>
+    <string name="online_mine_account_action_relogin">重新登录</string>
+    <string name="online_mine_account_action_login">登录平台账号</string>
+    <string name="online_mine_platform_title">平台歌单</string>
+    <string name="online_mine_platform_need_login">登录%1$s后可查看「我创建的 / 我收藏的」歌单</string>
+    <string name="online_mine_platform_expired">登录已失效，点上方按钮重新登录后查看平台歌单</string>
+    <string name="online_mine_platform_loading">正在加载平台歌单…</string>
+    <string name="online_mine_platform_failed">平台歌单加载失败，点此重试</string>
+    <string name="online_mine_platform_empty">平台账号下没有歌单</string>
+    <string name="online_mine_platform_created">我创建的歌单（%1$d）</string>
+    <string name="online_mine_platform_subscribed">我收藏的歌单（%1$d）</string>
+    <string name="online_mine_favorites">本机收藏</string>
+    <string name="online_mine_recent">最近播放</string>
+    <string name="online_mine_count">%1$d 首 · 点击查看</string>
+    <string name="online_mine_favorites_empty">还没有本机收藏的歌曲\n在在线内容里长按歌曲即可收藏</string>
+    <string name="online_mine_recent_empty">还没有最近播放\n播放在线歌曲后会记在这里</string>
+    <string name="online_my_playlists">我的歌单</string>
+    <string name="online_new_playlist">新建</string>
+    <string name="online_my_playlists_empty">还没有自建歌单，点「新建」创建一个</string>
+    <string name="online_playlist_new_title">新建歌单</string>
+    <string name="online_playlist_rename_title">重命名歌单</string>
+    <string name="online_playlist_name_hint">歌单名称</string>
+    <string name="online_playlist_create">创建</string>
+    <string name="online_playlist_cancel">取消</string>
+    <string name="online_playlist_rename">重命名</string>
+    <string name="online_playlist_delete">删除</string>
+    <string name="online_playlist_delete_message">删除「%1$s」？歌单里的歌曲不受影响。</string>
+    <string name="online_playlist_delete_confirm">删除</string>
+    <string name="online_playlist_name_required">请输入歌单名称</string>
+    <string name="online_playlist_created">已创建歌单「%1$s」</string>
+    <string name="online_playlist_renamed">已重命名歌单</string>
+    <string name="online_playlist_deleted">已删除歌单</string>
+    <string name="online_playlist_empty">歌单里还没有歌曲\n播放页播放在线歌曲时点「添加正在播放」即可加入</string>
+    <string name="online_add_playing">添加正在播放</string>
+    <string name="online_add_playing_exists">已在歌单里</string>
+    <string name="online_add_playing_done">已加入「%1$s」</string>
+    <string name="online_add_playing_no_song">当前没有正在播放的在线歌曲</string>
 </resources>

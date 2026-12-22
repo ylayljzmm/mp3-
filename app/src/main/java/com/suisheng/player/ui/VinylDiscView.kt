@@ -21,7 +21,7 @@ import kotlin.math.min
  *
  * 改成「一张程序化生成的沟槽纹理」（[VinylSheenBitmap]）+ 盘沿描边。
  * 6.1.1 起纹理**径向对称**（无方向性高光），转动时不会有一道亮斑跟着盘转。
- * `onDraw` 只剩一次 `drawBitmap` + 两次 `drawCircle`。
+ * `onDraw` 只剩一次 `drawBitmap` + 三次 `drawCircle`（盘沿黑边 / 内侧深灰收口 / 封面压边）。
  *
  * ## 不变量（保留旧设计的所有硬约束）
  *
@@ -40,10 +40,21 @@ class VinylDiscView @JvmOverloads constructor(
 
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+    /** 外沿描边：纯黑，不再是原来的 28% 白圈。 */
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = COLOR_RIM
-        strokeWidth = dp(1.2f)
+        strokeWidth = dp(1.5f)
+    }
+
+    /**
+     * 外沿内侧的极淡深灰收口：黑沿在深色背景上容易整个融掉，
+     * 用一圈很淡的深灰把盘形收住，但不提亮成白圈。
+     */
+    private val rimInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = COLOR_RIM_INNER
+        strokeWidth = dp(1f)
     }
 
     private val coverRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -115,8 +126,9 @@ class VinylDiscView @JvmOverloads constructor(
             canvas.drawBitmap(texture, null, textureDst, sheenPaint)
         }
 
-        // ③ 盘沿 + 封面压边
+        // ③ 盘沿（纯黑 + 内侧极淡深灰收口）+ 封面压边
         canvas.drawCircle(cx, cy, radius * RIM_RADIUS_RATIO, rimPaint)
+        canvas.drawCircle(cx, cy, radius * RIM_INNER_RADIUS_RATIO, rimInnerPaint)
         canvas.drawCircle(cx, cy, radius * COVER_RING_RADIUS_RATIO, coverRingPaint)
     }
 
@@ -137,14 +149,20 @@ class VinylDiscView @JvmOverloads constructor(
         /** 盘面底色；与 `@drawable/bg_vinyl_disc` 的 solid 同色，首帧不跳色。 */
         const val COLOR_BASE = 0xFF0E0E12.toInt()
 
-        /** 盘沿描边（28% 白）。 */
-        const val COLOR_RIM = 0x47FFFFFF
+        /** 盘沿描边：纯黑（6.2 由 28% 白改成黑色，不再有外白圈）。 */
+        const val COLOR_RIM = 0xFF000000.toInt()
+
+        /** 外沿内侧的极淡深灰收口（约 35% 不透明的 #2A2A30），只用来勾出盘形轮廓。 */
+        const val COLOR_RIM_INNER = 0x592A2A30
 
         /** 封面外圈压边（20% 白），压在封面与沟槽交界处遮锯齿。 */
         const val COLOR_COVER_RING = 0x33FFFFFF
 
         /** 盘沿描边半径比。 */
         const val RIM_RADIUS_RATIO = 0.996f
+
+        /** 内侧收口半径比（紧挨在盘沿里面）。 */
+        const val RIM_INNER_RADIUS_RATIO = 0.985f
 
         /**
          * 封面压边半径比。

@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  歌曲匹配面板（6.0）：哪一版是你在听的？
+  歌词与匹配面板（6.2，顶栏右侧调节图标的二级目录）。
 
-  结构固定五段：标题 / 「当前歌词」+「搜别的版本」/ 说明 / 候选行容器 / 底部纯音乐开关。
+  结构固定六段：标题 / 当前歌词 / 说明 / 候选行容器 / 操作行（重新自动匹配、搜别的版本、
+  歌词时间与显示、纯音乐、关闭）。
   候选行最多 3 条（由 SongMatchPanel 控制），一屏看全；小屏时由 PanelHost 套滚动容器兜底。
 
   面板文案全部来自 strings_v6_match.xml，**不出现任何平台名**：候选行里的平台名由
   LyricProviderCatalog 的 labelRes 在运行时翻出来（加渠道时这里零改动）。
-  条目高度：matchCurrent / matchSearchOther / matchInstrumental 都 ≥48dp（车上要点得中）。
+  条目高度都 ≥48dp（车上要点得中）。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -24,61 +25,33 @@
         android:paddingTop="20dp"
         android:paddingEnd="24dp"
         android:paddingBottom="4dp"
-        android:text="@string/song_match_panel_title"
+        android:text="@string/lyric_match_panel_title"
         android:textColor="?attr/colorOnSurface"
         android:textSize="20sp"
         android:textStyle="bold" />
 
-    <LinearLayout
+    <TextView
+        android:id="@+id/matchCurrent"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:baselineAligned="false"
+        android:ellipsize="end"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/matchCurrent"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:background="?attr/selectableItemBackground"
-            android:clickable="true"
-            android:ellipsize="end"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:maxLines="2"
-            android:minHeight="48dp"
-            android:paddingStart="24dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="6dp"
-            android:text="@string/song_match_current_none"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/matchSearchOther"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackground"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:minHeight="48dp"
-            android:minWidth="48dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="24dp"
-            android:text="@string/song_match_search_other"
-            android:textColor="?attr/colorPrimary"
-            android:textSize="14sp" />
-    </LinearLayout>
+        android:maxLines="2"
+        android:minHeight="44dp"
+        android:paddingStart="24dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="6dp"
+        android:text="@string/song_match_current_none"
+        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textSize="14sp" />
 
     <TextView
         android:id="@+id/matchHint"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingStart="24dp"
-        android:paddingTop="4dp"
+        android:paddingTop="2dp"
         android:paddingEnd="24dp"
         android:paddingBottom="8dp"
         android:text="@string/song_match_hint_pick"
@@ -90,6 +63,57 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical" />
+
+    <TextView
+        android:id="@+id/matchRematch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingStart="24dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="6dp"
+        android:text="@string/lyric_match_rematch"
+        android:textColor="?attr/colorPrimary"
+        android:textSize="15sp" />
+
+    <TextView
+        android:id="@+id/matchSearchOther"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingStart="24dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="6dp"
+        android:text="@string/song_match_search_other"
+        android:textColor="?attr/colorOnSurface"
+        android:textSize="15sp" />
+
+    <TextView
+        android:id="@+id/matchAdjust"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingStart="24dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="6dp"
+        android:text="@string/lyric_match_adjust"
+        android:textColor="?attr/colorOnSurface"
+        android:textSize="15sp" />
 
     <TextView
         android:id="@+id/matchInstrumental"
@@ -106,6 +130,23 @@
         android:paddingBottom="6dp"
         android:text="@string/song_match_instrumental_mark"
         android:textColor="?attr/colorOnSurface"
+        android:textSize="15sp" />
+
+    <TextView
+        android:id="@+id/matchClose"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingStart="24dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="6dp"
+        android:text="@string/lyric_match_close"
+        android:textColor="?attr/colorOnSurfaceVariant"
         android:textSize="15sp" />
 
 </LinearLayout>

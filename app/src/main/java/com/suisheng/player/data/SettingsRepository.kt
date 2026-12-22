@@ -269,6 +269,19 @@ class SettingsRepository(context: Context) {
         recentOnlineSearches = next
     }
 
+    // ---------- 6.2：在线页二级目录记忆 ----------
+
+    /** 在线页上次停留的页签（[ONLINE_TAB_CHARTS] 等；默认榜单）。 */
+    var onlineTab: String
+        get() = prefs.getString(KEY_ONLINE_TAB, ONLINE_TAB_CHARTS) ?: ONLINE_TAB_CHARTS
+        set(value) = prefs.edit { putString(KEY_ONLINE_TAB, value) }
+
+    /** 歌单页签的浏览方式：[ONLINE_PLAYLIST_RECOMMEND] 推荐 / [ONLINE_PLAYLIST_CATEGORY] 分类。 */
+    var onlinePlaylistMode: String
+        get() = prefs.getString(KEY_ONLINE_PLAYLIST_MODE, ONLINE_PLAYLIST_RECOMMEND)
+            ?: ONLINE_PLAYLIST_RECOMMEND
+        set(value) = prefs.edit { putString(KEY_ONLINE_PLAYLIST_MODE, value) }
+
     /** 某个平台的「登录已失效」提示是否已经提示过一次（重新登录后清除）。 */
     fun wasAccountExpiryNoticeShown(platform: String): Boolean =
         prefs.getBoolean(accountExpiryNoticeKey(platform), false)
@@ -642,6 +655,16 @@ class SettingsRepository(context: Context) {
         const val KEY_RECENT_SEARCHES = "online_recent_searches"
         /** 「最近搜过」最多保留几条。 */
         const val MAX_RECENT_SEARCHES = 6
+        /** 在线页上次停留的页签，见 [onlineTab]。 */
+        const val KEY_ONLINE_TAB = "online_tab"
+        /** 歌单页签浏览方式（推荐 / 分类），见 [onlinePlaylistMode]。 */
+        const val KEY_ONLINE_PLAYLIST_MODE = "online_playlist_mode"
+        const val ONLINE_TAB_CHARTS = "charts"
+        const val ONLINE_TAB_PLAYLISTS = "playlists"
+        const val ONLINE_TAB_SEARCH = "search"
+        const val ONLINE_TAB_MINE = "mine"
+        const val ONLINE_PLAYLIST_RECOMMEND = "recommend"
+        const val ONLINE_PLAYLIST_CATEGORY = "category"
         const val KEY_RADIO_API = "radio_browser_api"
         const val KEY_PODCAST_RSS = "podcast_rss_urls"
 

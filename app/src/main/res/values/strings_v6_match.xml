@@ -11,19 +11,21 @@
 -->
 <resources>
 
-    <!-- 更多面板第 6 项 -->
-    <string name="more_song_match">歌曲匹配…</string>
-
-    <!-- 候选面板 -->
-    <string name="song_match_panel_title">哪一版是你在听的？</string>
+    <!-- 歌词与匹配面板（6.2 起由顶栏右侧调节图标打开） -->
+    <string name="lyric_match_panel_title">歌词与匹配</string>
+    <string name="lyric_match_rematch">重新自动匹配</string>
+    <string name="lyric_match_adjust">歌词时间与显示…</string>
+    <string name="lyric_match_close">关闭</string>
+    <string name="lyric_match_source_local">本机文件</string>
+    <string name="song_match_panel_title">歌词与匹配</string>
     <string name="song_match_search_other">搜别的版本</string>
     <string name="song_match_current">当前歌词：%1$s</string>
     <string name="song_match_current_none">当前歌词：无（可以用下面任意一版）</string>
     <string name="song_match_current_clear">点这里取消匹配，回到自动挑</string>
-    <string name="song_match_hint_pick">点「用这一版」即换上，歌词和封面会一起更新</string>
+    <string name="song_match_hint_pick">点「换一版」即替换歌词，封面也会一起更新</string>
     <string name="song_match_hint_searching">正在找…</string>
     <string name="song_match_hint_empty">没有找到这首的歌词</string>
-    <string name="song_match_row_apply">用这一版</string>
+    <string name="song_match_row_apply">换一版</string>
     <string name="song_match_row_applying">正在换…</string>
     <string name="song_match_recommended">推荐</string>
     <string name="song_match_meta_diff">差 %1$d 秒</string>
@@ -39,10 +41,11 @@
     <string name="song_match_instrumental_unmark">取消纯音乐标记</string>
 
     <!-- 歌词区提示条 / 自绘胶囊 -->
-    <string name="lyric_notice_pending">找到 %1$d 个可能 · 点此确认</string>
-    <string name="lyric_notice_none">没有找到这首的歌词 · 点此匹配</string>
+    <string name="lyric_notice_pending">没找到合适的歌词 · 点此换一版</string>
+    <string name="lyric_notice_none">没有找到这首的歌词 · 点此换一版</string>
     <string name="lyric_notice_instrumental">纯音乐（你标记的）· 点此撤销</string>
     <string name="lyric_notice_searching">正在找歌词…</string>
+    <string name="lyric_notice_confirmed_missing">刚才选的那一版歌词不在了 · 点此重新选一版</string>
     <string name="lyric_return_current">回到当前</string>
 
     <!-- 「用这一版」的结果提示（一行、2 秒、不打断播放） -->

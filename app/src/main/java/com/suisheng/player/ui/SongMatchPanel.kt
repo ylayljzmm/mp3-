@@ -13,7 +13,7 @@ import com.suisheng.player.util.TimeFormat
 import kotlin.math.abs
 
 /**
- * 歌曲匹配面板（6.0）：一屏最多 3 条候选，点哪一条就换哪一条。
+ * 「歌词与匹配」面板（6.2）：顶栏右侧调节图标的二级目录，一屏看到当前歌词、候选与全部调整入口。
  *
  * ## 它只负责「画」，不负责「取」
  *
@@ -24,7 +24,7 @@ import kotlin.math.abs
  *
  * ## 为什么一次点击就应用
  *
- * 车上伸手点一下已经很费劲：选中 → 再点「确认」是两步。「用这一版」既是按钮也是整行
+ * 车上伸手点一下已经很费劲：选中 → 再点「确认」是两步。「换一版」既是按钮也是整行
  * 的点击动作（[Row] 一次点击即 [Callbacks.onApply]），点完按钮变「正在换…」，
  * 结果由服务的 [com.suisheng.player.model.LyricMatchResult] 回来再复位。
  *
@@ -55,7 +55,7 @@ class SongMatchPanel private constructor(
         /** `false` = 这一版取不到歌词（与「有词但没时间轴」分开说，别把断网说成没歌词）。 */
         val hasLyric: Boolean? = null,
         val hasCover: Boolean,
-        /** 达到自动采用门槛（打「推荐」角标）。 */
+        /** 达到自动采用口径（打「推荐」角标）。 */
         val recommended: Boolean,
     )
 
@@ -67,21 +67,23 @@ class SongMatchPanel private constructor(
         /** 已本地化的「当前歌词：晴天 · 平台名」；null 时显示 `song_match_current_none`。 */
         val currentLabel: String?,
         val rows: List<Row>,
-        /** 点了「用这一版」的那一行：按钮变「正在换…」，其余行禁用。 */
+        /** 点了「换一版」的那一行：按钮变「正在换…」，其余行禁用。 */
         val busyRowIndex: Int? = null,
         val instrumental: Boolean = false,
         val onlineLyricsEnabled: Boolean = true,
     )
 
-    /** 用户动作（全部由播放页转成服务指令）。 */
+    /** 用户动作（全部由播放页转成服务指令 / 打开对应面板）。 */
     data class Callbacks(
-        /** 「用这一版」：参数是候选行下标（= [Row.index]）。 */
+        /** 「换一版」：参数是候选行下标（= [Row.index]）。 */
         val onApply: (Int) -> Unit,
+        /** 「重新自动匹配」：清掉人工/纯音乐记录并重新跑自动流。 */
+        val onRematch: () -> Unit,
         /** 「搜别的版本」：播放页会先收起本面板，再弹既有的搜索对话框。 */
         val onSearchOther: () -> Unit,
+        /** 「歌词时间与显示…」：播放页收起本面板后打开歌词调节面板。 */
+        val onAdjust: () -> Unit,
         val onToggleInstrumental: () -> Unit,
-        /** 点「当前歌词」那一行：取消匹配，回到自动挑。 */
-        val onClearMatch: () -> Unit,
     )
 
     private var callbacks: Callbacks? = null
@@ -110,20 +112,23 @@ class SongMatchPanel private constructor(
 
         binding.matchCurrent.text = state.currentLabel
             ?: ctx.getString(R.string.song_match_current_none)
-        // 无障碍描述说清「点它会发生什么」：这行文字本身就是可点区域，但字面上看不出来
-        binding.matchCurrent.contentDescription = ctx.getString(R.string.song_match_current_clear)
-        binding.matchCurrent.setOnClickListener {
-            // 没有当前歌词时这一行只是说明文字，点了不做任何事
-            if (this.state?.currentLabel != null) callbacks?.onClearMatch?.invoke()
-        }
 
-        // 联网歌词总开关关着 ⇒ 「搜别的版本」点了也白点（服务会直接回 ONLINE_DISABLED）
+        // 联网歌词总开关关着 ⇒ 搜/重新匹配点了也白点（服务会直接回 ONLINE_DISABLED）
+        val enabledAlpha = if (state.onlineLyricsEnabled) 1f else 0.45f
         binding.matchSearchOther.isEnabled = state.onlineLyricsEnabled
-        binding.matchSearchOther.alpha = if (state.onlineLyricsEnabled) 1f else 0.45f
+        binding.matchSearchOther.alpha = enabledAlpha
+        binding.matchRematch.isEnabled = state.onlineLyricsEnabled
+        binding.matchRematch.alpha = enabledAlpha
+
         binding.matchSearchOther.setOnClickListener {
             if (this.state?.onlineLyricsEnabled != true) return@setOnClickListener
             callbacks?.onSearchOther?.invoke()
         }
+        binding.matchRematch.setOnClickListener {
+            if (this.state?.onlineLyricsEnabled != true) return@setOnClickListener
+            callbacks?.onRematch?.invoke()
+        }
+        binding.matchAdjust.setOnClickListener { callbacks?.onAdjust?.invoke() }
 
         binding.matchHint.text = hintText(ctx, state)
 
@@ -134,6 +139,7 @@ class SongMatchPanel private constructor(
             else R.string.song_match_instrumental_mark
         )
         binding.matchInstrumental.setOnClickListener { callbacks?.onToggleInstrumental?.invoke() }
+        binding.matchClose.setOnClickListener { dismiss() }
     }
 
     fun dismiss() {
@@ -142,7 +148,7 @@ class SongMatchPanel private constructor(
 
     // ---------------------------------------------------------------- 内部渲染
 
-    /** 顶部那行说明：正在找 / 没找到 / 默认（点「用这一版」）。 */
+    /** 顶部那行说明：正在找 / 没找到 / 默认（点「换一版」）。 */
     private fun hintText(ctx: Context, state: State): String = when {
         state.phase == LyricMatchPhase.SEARCHING -> ctx.getString(R.string.song_match_hint_searching)
         state.rows.isEmpty() -> ctx.getString(R.string.song_match_hint_empty)
@@ -160,7 +166,7 @@ class SongMatchPanel private constructor(
             item.candidateFlags.text = buildFlags(ctx, row)
 
             val busy = state.busyRowIndex == row.index
-            // 有一行在换的时候，其它行一律不可点：并发两次「用这一版」只会白等一次 BUSY
+            // 有一行在换的时候，其它行一律不可点：并发两次「换一版」只会白等一次 BUSY
             item.candidateApply.isEnabled = state.busyRowIndex == null
             item.candidateApply.setText(
                 if (busy) R.string.song_match_row_applying else R.string.song_match_row_apply

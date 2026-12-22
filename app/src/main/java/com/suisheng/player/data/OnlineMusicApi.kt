@@ -239,22 +239,27 @@ class OnlineMusicApi(
 
     // ------------------------------------------------------------------ 歌单
 
+    /**
+     * 6.2：先走网易云直连（歌单 ID 即网易云歌单，实测可用；`v6/playlist/detail` 只回前 10 首，
+     * 其余由 [completePlaylistTracks] 按 `trackIds` 批量补齐），失败才回落到可配置接口基址
+     * （基址实测长期无响应，不能再排在前面拖住首屏）。
+     */
     fun loadPlaylist(playlistId: String, displayTitle: String? = null): PlaylistLoadResult {
         val id = extractPlaylistId(playlistId)
             ?: return PlaylistLoadResult(null, emptyList(), "无效歌单 ID")
-
-        val gdResult = completePlaylistTracks(id, loadPlaylistFromGdStudio(id))
-        if (gdResult.songs.isNotEmpty()) {
-            return gdResult.withDisplayTitle(displayTitle)
-        }
 
         val neteaseResult = completePlaylistTracks(id, loadPlaylistFromNeteaseDetail(id))
         if (neteaseResult.songs.isNotEmpty()) {
             return neteaseResult.withDisplayTitle(displayTitle)
         }
 
+        val gdResult = completePlaylistTracks(id, loadPlaylistFromGdStudio(id))
+        if (gdResult.songs.isNotEmpty()) {
+            return gdResult.withDisplayTitle(displayTitle)
+        }
+
         val error = gdResult.errorMessage ?: neteaseResult.errorMessage ?: "歌单不存在或暂无歌曲"
-        val summary = gdResult.summary ?: neteaseResult.summary
+        val summary = neteaseResult.summary ?: gdResult.summary
         return PlaylistLoadResult(summary, emptyList(), error)
     }
 
@@ -542,6 +547,10 @@ class OnlineMusicApi(
         }
     }
 
+    /**
+     * `/api/song/detail/` 返回的歌曲字段：`artists` / `album.picId` / `duration`（毫秒）。
+     * 注意没有 `dt` 字段（那是歌单详情里的 `tracks` 用的），只读 `dt` 会让时长全变成 0。
+     */
     private fun parseNeteaseDetailTracks(array: JSONArray): List<Song> {
         return buildList {
             for (i in 0 until array.length()) {
@@ -563,7 +572,7 @@ class OnlineMusicApi(
                             album?.optLong("picId")?.toString(),
                             track.optLong("picId").takeIf { it > 0L }?.toString()
                         ),
-                        durationMs = track.optLong("dt")
+                        durationMs = track.optLong("dt").takeIf { it > 0L } ?: track.optLong("duration")
                     )
                 )
             }
