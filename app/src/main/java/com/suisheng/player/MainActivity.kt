@@ -554,6 +554,8 @@ class MainActivity : AppCompatActivity(), MainHost {
         val intent = Intent(this, MusicPlaybackService::class.java).apply {
             action = MusicPlaybackService.ACTION_PLAY_INDEX
             putExtra(MusicPlaybackService.EXTRA_INDEX, index)
+            // 目标曲目路径：服务侧实际队列可能来自另一份快照，以路径定位才不会被索引带偏。
+            putExtra(MusicPlaybackService.EXTRA_PATH, subset[index].path)
             putExtra(MusicPlaybackService.EXTRA_LIBRARY, library.name)
         }
         runCatching {

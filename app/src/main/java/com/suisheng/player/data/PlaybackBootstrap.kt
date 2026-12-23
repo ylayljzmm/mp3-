@@ -74,10 +74,15 @@ object PlaybackBootstrap {
         library: LibraryKind = settings.lastActiveLibrary,
     ): Boolean {
         val index = resumeIndexFor(songs, settings, library) ?: return false
+        val targetPath = songs.getOrNull(index)?.path
         ioScope.launch { PlaylistCache.saveQueue(context, songs, library) }
         val intent = Intent(context, MusicPlaybackService::class.java).apply {
             action = MusicPlaybackService.ACTION_PLAY_INDEX
             putExtra(MusicPlaybackService.EXTRA_INDEX, index)
+            // 6.3.2：索引只对这里这份 list 有效，服务实际拿到的队列可能是另一份快照
+            // （预热恢复的旧队列 / 过滤后的可见列表 / 缓存），必须把目标路径一起带上，
+            // 服务以路径为准定位曲目，否则会播成别的歌却套用上次的秒数。
+            putExtra(MusicPlaybackService.EXTRA_PATH, targetPath)
             putExtra(MusicPlaybackService.EXTRA_SEEK, settings.lastPositionMs(library))
             putExtra(MusicPlaybackService.EXTRA_LIBRARY, library.name)
         }

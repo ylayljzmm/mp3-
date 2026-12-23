@@ -325,12 +325,19 @@ class MusicPlaybackService : MediaSessionService() {
                 val cmd = intent ?: return START_NOT_STICKY
                 val index = cmd.getIntExtra(EXTRA_INDEX, 0)
                 val seek = cmd.getLongExtra(EXTRA_SEEK, 0L)
+                val targetPath = cmd.getStringExtra(EXTRA_PATH)?.takeIf { it.isNotBlank() }
                 val library = cmd.libraryExtra()
                 runWithPlaylist(cmd, library) { list ->
                     if (list.isNotEmpty()) {
-                        startPlaylist(list, index, seek, library)
+                        val resolvedIndex = resolvePlayIndex(list, targetPath, index)
+                        // 6.3.2：只有定位到的确实是目标曲目才套用上次进度；列表里找不到目标时
+                        // 宁可从 0 播，也不能把上一首的秒数记到另一首歌上。
+                        val matched = targetPath == null || list.getOrNull(resolvedIndex)?.path == targetPath
+                        startPlaylist(list, resolvedIndex, if (matched) seek.coerceAtLeast(0L) else 0L, library)
                     } else if (playlist.isNotEmpty()) {
-                        playSongAt(index.coerceIn(0, playlist.lastIndex), seek)
+                        val resolvedIndex = resolvePlayIndex(playlist, targetPath, index)
+                        val matched = targetPath == null || playlist.getOrNull(resolvedIndex)?.path == targetPath
+                        playSongAt(resolvedIndex, if (matched) seek.coerceAtLeast(0L) else 0L)
                     }
                 }
             }
@@ -464,9 +471,12 @@ class MusicPlaybackService : MediaSessionService() {
             }.getOrDefault(emptyList<Song>())
             if (cached.isEmpty()) return@launch
             withContext(Dispatchers.Main) {
+                // 6.3.2：起播 / 选歌已经先一步接管了队列（holder 或 service playlist 非空）时
+                // 不再用旧队列覆盖——否则会把刚起播的列表和索引换回上一份快照。
+                if (playlist.isNotEmpty() || PlaybackStateHolder.songs.isNotEmpty()) return@withContext
                 playlist = cached
                 val lastPath = settings.lastSongPath(library)
-                currentIndex = cached.indexOfFirst { it.path == lastPath }.coerceAtLeast(0)
+                currentIndex = resolvePlayIndex(cached, lastPath, 0)
                 PlaybackStateHolder.setPlaylist(cached, currentIndex, library)
             }
         }
@@ -508,14 +518,21 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     private fun resolvePlaylist(intent: Intent?, library: LibraryKind? = null): List<Song> {
-        PlaybackStateHolder.songs.takeIf { it.isNotEmpty() }?.let { return it }
         val resolvedLibrary = library ?: settings.lastActiveLibrary
-        PlaylistCache.loadQueue(this, resolvedLibrary).takeIf { it.isNotEmpty() }?.let { return it }
-        if (resolvedLibrary == LibraryKind.MUSIC) {
-            PlaylistCache.load(this).takeIf { it.isNotEmpty() }?.let { return it }
+        val candidates = buildList {
+            PlaybackStateHolder.songs.takeIf { it.isNotEmpty() }?.let { add(it) }
+            PlaylistCache.loadQueue(this@MusicPlaybackService, resolvedLibrary)
+                .takeIf { it.isNotEmpty() }?.let { add(it) }
+            if (resolvedLibrary == LibraryKind.MUSIC) {
+                PlaylistCache.load(this@MusicPlaybackService).takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+            intent?.let { readPlaylist(it) }?.map { it.toSong() }?.takeIf { it.isNotEmpty() }?.let { add(it) }
         }
-        intent?.let { readPlaylist(it) }?.map { it.toSong() }?.takeIf { it.isNotEmpty() }?.let { return it }
-        return emptyList()
+        // 6.3.2：带目标路径的指令优先挑「确实包含这首歌」的列表。
+        // 冷启动时 holder 里的旧队列、缓存曲库、可见列表互相可能顺序/集合不同，
+        // 光凭调用方给的 index 落到别的列表上正好会播成另一首歌（还带着上次的秒数）。
+        val wantedPath = intent?.getStringExtra(EXTRA_PATH)?.takeIf { it.isNotBlank() }
+        return pickPlaylistForPath(candidates, wantedPath).orEmpty()
     }
 
     private fun Intent.libraryExtra(): LibraryKind {
@@ -1890,4 +1907,33 @@ class MusicPlaybackService : MediaSessionService() {
             "play_queue_podcast.json",
         )
     }
+}
+
+/**
+ * 在 [songs] 中定位要播放的曲目（6.3.2）。
+ *
+ * 优先按路径匹配：发起方的 index 只对发起方手里的那份列表有效，服务实际采用的队列
+ * 可能是另一份快照（顺序、是否过滤隐藏目录、是否子集都可能不同）；只有没带路径时
+ * 才退回调用方给的 [fallbackIndex]。
+ */
+internal fun resolvePlayIndex(songs: List<Song>, targetPath: String?, fallbackIndex: Int): Int {
+    if (targetPath != null) {
+        val byPath = songs.indexOfFirst { it.path == targetPath }
+        if (byPath >= 0) return byPath
+    }
+    if (songs.isEmpty()) return 0
+    return fallbackIndex.coerceIn(0, songs.lastIndex)
+}
+
+/**
+ * 从候选队列里挑出实际要用的那一份（6.3.2）。
+ *
+ * 带 [wantedPath] 时优先选包含该曲目的列表；都不包含（或没带路径）时退回第一个非空候选，
+ * 与旧行为一致。
+ */
+internal fun pickPlaylistForPath(candidates: List<List<Song>>, wantedPath: String?): List<Song>? {
+    if (wantedPath != null) {
+        candidates.firstOrNull { list -> list.any { it.path == wantedPath } }?.let { return it }
+    }
+    return candidates.firstOrNull()
 }
